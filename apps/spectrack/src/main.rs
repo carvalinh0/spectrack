@@ -11,7 +11,7 @@ use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Suppor
 use spectrack_core::settings::Settings;
 use spectrack_core::theme::Theme;
 use spectrack_platform::{App, Event, Frame, Image, Key};
-use spectrack_render::Fonts;
+use spectrack_render::{Fonts, Opacity};
 use spectrack_ui::{Action, Input, Menu, Screen};
 
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
@@ -77,9 +77,12 @@ impl App for Spectrack {
             overlay: self.image(
                 &overlay,
                 settings.window_alpha(theme),
-                settings.content_alpha(),
+                Opacity {
+                    text: settings.text_alpha(),
+                    graphs: settings.graph_alpha(),
+                },
             ),
-            menu: menu.map(|menu| self.image(&menu, MENU_ALPHA, u8::MAX)),
+            menu: menu.map(|menu| self.image(&menu, MENU_ALPHA, Opacity::FULL)),
         }
     }
 
@@ -114,7 +117,7 @@ impl Spectrack {
         Texts::load(self.settings.language.unwrap_or(self.system_language))
     }
 
-    fn image(&self, screen: &Screen, alpha: u8, content_alpha: u8) -> Image {
+    fn image(&self, screen: &Screen, alpha: u8, opacity: Opacity) -> Image {
         let background = self.theme.background;
         let background = [background.0, background.1, background.2, alpha];
         let canvas = spectrack_render::draw(
@@ -122,7 +125,7 @@ impl Spectrack {
             &screen.primitives,
             &self.fonts,
             background,
-            content_alpha,
+            opacity,
         );
         Image {
             pixels: canvas.pixels,

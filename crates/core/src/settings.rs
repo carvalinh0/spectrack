@@ -39,8 +39,8 @@ pub const WINDOW_OPACITIES: [Option<u8>; 12] = [
     Some(0),
 ];
 
-/// Opacity of the overlay's text and graphs, in percent. It stops at 20%:
-/// fainter text cannot be read over a game.
+/// Opacity of the overlay's text, and apart of its graphs, in percent. It
+/// stops at 20%: fainter text cannot be read over a game.
 pub const CONTENT_OPACITIES: [u8; 9] = [100, 90, 80, 70, 60, 50, 40, 30, 20];
 
 /// Percentile first: it is the usual definition, and one hitch moves it less.
@@ -52,7 +52,8 @@ pub enum Setting {
     Language,
     UpdateInterval,
     WindowOpacity,
-    ContentOpacity,
+    TextOpacity,
+    GraphOpacity,
     Lows,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
@@ -67,7 +68,9 @@ pub struct Settings {
     pub language: Option<Language>,
     pub update_interval_ms: u32,
     pub window_opacity: Option<u8>,
-    pub content_opacity: u8,
+    pub text_opacity: u8,
+    /// Lines, bars, fills and graphs.
+    pub graph_opacity: u8,
     pub lows: Lows,
     pub layout: Layout,
 }
@@ -78,7 +81,8 @@ impl Default for Settings {
             language: LANGUAGES[0],
             update_interval_ms: UPDATE_INTERVALS_MS[0],
             window_opacity: WINDOW_OPACITIES[0],
-            content_opacity: CONTENT_OPACITIES[0],
+            text_opacity: CONTENT_OPACITIES[0],
+            graph_opacity: CONTENT_OPACITIES[0],
             lows: LOWS[0],
             layout: Layout::default(),
         }
@@ -93,9 +97,12 @@ impl Settings {
             .map_or(theme.background_alpha, alpha_of_percent)
     }
 
-    /// Alpha of the overlay's text and graphs.
-    pub fn content_alpha(&self) -> u8 {
-        alpha_of_percent(self.content_opacity)
+    pub fn text_alpha(&self) -> u8 {
+        alpha_of_percent(self.text_opacity)
+    }
+
+    pub fn graph_alpha(&self) -> u8 {
+        alpha_of_percent(self.graph_opacity)
     }
 
     /// Moves `setting` to its next choice, back to the first after the last.
@@ -108,8 +115,11 @@ impl Settings {
             Setting::WindowOpacity => {
                 self.window_opacity = next(&WINDOW_OPACITIES, self.window_opacity);
             }
-            Setting::ContentOpacity => {
-                self.content_opacity = next(&CONTENT_OPACITIES, self.content_opacity);
+            Setting::TextOpacity => {
+                self.text_opacity = next(&CONTENT_OPACITIES, self.text_opacity);
+            }
+            Setting::GraphOpacity => {
+                self.graph_opacity = next(&CONTENT_OPACITIES, self.graph_opacity);
             }
             Setting::Lows => self.lows = next(&LOWS, self.lows),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
@@ -234,16 +244,20 @@ mod tests {
     }
 
     #[test]
-    fn content_opacity_cycles_down_to_a_readable_floor() {
+    fn text_and_graph_opacities_cycle_apart_down_to_a_readable_floor() {
         let mut settings = Settings::default();
-        assert_eq!(settings.content_alpha(), 255);
-        settings.cycle(Setting::ContentOpacity);
-        assert_eq!(settings.content_opacity, 90);
-        assert_eq!(settings.content_alpha(), 230);
+        assert_eq!((settings.text_alpha(), settings.graph_alpha()), (255, 255));
+        settings.cycle(Setting::TextOpacity);
+        assert_eq!((settings.text_opacity, settings.graph_opacity), (90, 100));
+        assert_eq!(settings.text_alpha(), 230);
+        settings.cycle(Setting::GraphOpacity);
+        settings.cycle(Setting::GraphOpacity);
+        assert_eq!((settings.text_opacity, settings.graph_opacity), (90, 80));
+        assert_eq!(settings.graph_alpha(), 204);
         for _ in 1..CONTENT_OPACITIES.len() {
-            settings.cycle(Setting::ContentOpacity);
+            settings.cycle(Setting::TextOpacity);
         }
-        assert_eq!(settings.content_opacity, 100);
+        assert_eq!(settings.text_opacity, 100);
         assert!(CONTENT_OPACITIES.iter().all(|percent| *percent >= 20));
     }
 

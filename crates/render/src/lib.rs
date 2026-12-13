@@ -132,8 +132,31 @@ pub struct Canvas {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<Rgba>,
-    /// Opacity of everything drawn over the background.
-    content_alpha: u8,
+    /// Opacity of what is being drawn over the background: text's or
+    /// graphs', per `Opacity`.
+    alpha: u8,
+}
+
+/// Opacity of text and of graphs, apart from the background's. The large
+/// FPS number counts as text; lines, bars, fills and graphs as graphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opacity {
+    pub text: u8,
+    pub graphs: u8,
+}
+
+impl Opacity {
+    pub const FULL: Self = Self {
+        text: u8::MAX,
+        graphs: u8::MAX,
+    };
+
+    fn of(self, primitive: &Primitive) -> u8 {
+        match primitive {
+            Primitive::Text { .. } => self.text,
+            _ => self.graphs,
+        }
+    }
 }
 
 impl Canvas {
@@ -160,14 +183,14 @@ fn over(color: Rgba, alpha: f32, under: Rgba) -> Rgba {
 
 /// Draws `buffer`, then `primitives` on top. Only `Color::Rgb` is drawn as
 /// given; any other color means `background` for a cell's background and
-/// opaque white for text. Everything but the background is drawn at
-/// `content_alpha`, so text and graphs can be see-through apart from it.
+/// opaque white for text. Everything but the background is drawn at its
+/// `opacity`, so text and graphs can be see-through apart from it.
 pub fn draw(
     buffer: &Buffer,
     primitives: &[Primitive],
     fonts: &Fonts,
     background: Rgba,
-    content_alpha: u8,
+    opacity: Opacity,
 ) -> Canvas {
     let area = buffer.area;
     let width = u32::from(area.width) * fonts.cell_width();
@@ -177,7 +200,7 @@ pub fn draw(
         width,
         height,
         pixels,
-        content_alpha,
+        alpha: u8::MAX,
     };
     let cells = buffer.content.iter().enumerate().map(|(index, cell)| {
         let column = index as u32 % u32::from(area.width);
@@ -197,8 +220,10 @@ pub fn draw(
         .iter()
         .partition(|p| matches!(p, Primitive::Fill { .. }));
     for primitive in behind {
+        canvas.alpha = opacity.of(primitive);
         draw_primitive(&mut canvas, fonts, primitive, area);
     }
+    canvas.alpha = opacity.text;
     for (cell, x, y) in cells {
         let color = rgba(cell.fg).unwrap_or(WHITE);
         let baseline = y + fonts.regular.ascent();
@@ -213,6 +238,7 @@ pub fn draw(
         );
     }
     for primitive in front {
+        canvas.alpha = opacity.of(primitive);
         draw_primitive(&mut canvas, fonts, primitive, area);
     }
     canvas
@@ -468,9 +494,9 @@ fn draw_line_graph(
 
 impl Canvas {
     /// Fills a rectangle, clipped to the canvas, over what is there at the
-    /// color's alpha scaled by the content's.
+    /// color's alpha scaled by `alpha`.
     fn fill(&mut self, x: u32, y: u32, width: u32, height: u32, color: Rgba) {
-        let alpha = f32::from(color[3]) / 255.0 * f32::from(self.content_alpha) / 255.0;
+        let alpha = f32::from(color[3]) / 255.0 * f32::from(self.alpha) / 255.0;
         let right = (x + width).min(self.width);
         let bottom = (y + height).min(self.height);
         for row in y.min(bottom)..bottom {
@@ -503,7 +529,7 @@ mod tests {
 
     fn canvas(width: u16, height: u16, primitives: &[Primitive]) -> Canvas {
         let buffer = Buffer::empty(Rect::new(0, 0, width, height));
-        draw(&buffer, primitives, &Fonts::embedded(), BG, 255)
+        draw(&buffer, primitives, &Fonts::embedded(), BG, Opacity::FULL)
     }
 
     #[test]
@@ -551,7 +577,7 @@ mod tests {
             );
         }
         buffer.set_string(0, 0, "设", ratatui_core::style::Style::new().fg(RED));
-        let canvas = draw(&buffer, &[], &fonts, BG, 255);
+        let canvas = draw(&buffer, &[], &fonts, BG, Opacity::FULL);
         (fonts, canvas)
     }
 
@@ -602,7 +628,7 @@ mod tests {
         let (width, height) = (fonts.cell_width(), fonts.cell_height());
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
         buffer[(0, 0)].set_char('g').set_fg(RED);
-        let canvas = draw(&buffer, &[], &fonts, BG, 255);
+        let canvas = draw(&buffer, &[], &fonts, BG, Opacity::FULL);
         let in_cell = |x: u32| (0..height).any(|y| canvas.pixel(x, y) == RED_PIXEL);
         assert!((0..width).any(in_cell));
         assert!(!(width..2 * width).any(in_cell));
@@ -695,7 +721,7 @@ mod tests {
             area: Rect::new(0, 0, 2, 1),
             segments: vec![(0.5, GRAY)],
         };
-        let canvas = draw(&buffer, &[fill], &fonts, BG, 255);
+        let canvas = draw(&buffer, &[fill], &fonts, BG, Opacity::FULL);
         let half = fonts.cell_width();
         let left: Vec<Rgba> = (0..half)
             .flat_map(|x| (0..fonts.regular.height()).map(move |y| (x, y)))
@@ -710,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn content_opacity_applies_to_text_and_primitives_not_the_background() {
+    fn text_and_graph_opacities_apply_apart_and_not_to_the_background() {
         let fonts = Fonts::embedded();
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
         buffer[(0, 0)].set_char('g').set_fg(RED);
@@ -721,7 +747,11 @@ mod tests {
             style: GraphStyle::Bars,
         };
         let clear = [0, 0, 0, 0];
-        let canvas = draw(&buffer, &[graph], &fonts, clear, 128);
+        let opacity = Opacity {
+            text: 128,
+            graphs: 64,
+        };
+        let canvas = draw(&buffer, &[graph], &fonts, clear, opacity);
         let half_red = [255, 0, 0, 128];
         let (width, height) = (fonts.cell_width(), fonts.cell_height());
         let text: Vec<Rgba> = (0..width)
@@ -730,8 +760,26 @@ mod tests {
             .collect();
         assert!(text.contains(&half_red));
         assert!(text.iter().all(|p| *p == half_red || *p == clear));
-        assert_eq!(canvas.pixel(2 * width - 1, height - 1), half_red);
+        assert_eq!(canvas.pixel(2 * width - 1, height - 1), [255, 0, 0, 64]);
         assert_eq!(canvas.pixel(width, 0), clear);
+    }
+
+    #[test]
+    fn a_large_number_is_text_for_opacity() {
+        let fonts = Fonts::embedded();
+        let buffer = Buffer::empty(Rect::new(0, 0, 2, 2));
+        let large = Primitive::Text {
+            area: Rect::new(0, 0, 2, 2),
+            text: "8".into(),
+            color: RED,
+            size: TextSize::Large,
+        };
+        let opacity = Opacity {
+            text: 128,
+            graphs: 0,
+        };
+        let canvas = draw(&buffer, &[large], &fonts, [0, 0, 0, 0], opacity);
+        assert!(canvas.pixels.contains(&[255, 0, 0, 128]));
     }
 
     #[test]
