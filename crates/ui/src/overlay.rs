@@ -2,7 +2,7 @@
 //! frame-time graph, then one row per metric with a thin line under the
 //! usage rows.
 
-use crate::Screen;
+use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
@@ -131,11 +131,6 @@ fn header(buffer: &mut Buffer, stats: &Stats, theme: &Theme, texts: &Texts) -> P
 
 fn color(rgb: Rgb) -> Color {
     Color::Rgb(rgb.0, rgb.1, rgb.2)
-}
-
-/// Every character the overlay uses is one cell wide.
-fn width(text: &str) -> u16 {
-    text.chars().count() as u16
 }
 
 fn with_unit(value: String, unit: &str) -> String {
@@ -287,7 +282,7 @@ mod tests {
     }
 
     fn screen(stats: &Stats) -> Screen {
-        let texts = Texts::load(Language::PtBr);
+        let texts = Texts::load(Language::En);
         overlay(
             stats,
             &Settings::default().sections,
@@ -322,7 +317,7 @@ mod tests {
             row(&screen, 4),
             format!("1% low{}48 fps{}20.8 ms", " ".repeat(8), " ".repeat(3))
         );
-        assert!(row(&screen, 5).starts_with("0,1% low"));
+        assert!(row(&screen, 5).starts_with("0.1% low"));
         assert_eq!(
             row(&screen, 6),
             format!("CPU{}37%{}62 °C", " ".repeat(14), " ".repeat(5))
@@ -354,7 +349,7 @@ mod tests {
     #[test]
     fn settings_hint_is_small_text() {
         let screen = screen(&sample());
-        assert_eq!(text_of_size(&screen, TextSize::Small), Some("F10 config"));
+        assert_eq!(text_of_size(&screen, TextSize::Small), Some("F10 settings"));
     }
 
     #[test]
@@ -410,7 +405,7 @@ mod tests {
         sections.graph = false;
         sections.lows = false;
         sections.gpu = false;
-        let texts = Texts::load(Language::PtBr);
+        let texts = Texts::load(Language::En);
         let screen = overlay(&sample(), &sections, &Theme::default(), &texts, "F10");
         assert_eq!(screen.buffer.area.height, 6);
         assert!(row(&screen, 2).starts_with("CPU"));

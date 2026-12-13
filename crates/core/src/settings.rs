@@ -4,7 +4,15 @@
 
 use crate::i18n::Language;
 
-pub const LANGUAGES: [Language; 2] = [Language::PtBr, Language::En];
+/// `None` is automatic: the language of Windows, as `Language::from_locale_name`
+/// maps it.
+pub const LANGUAGES: [Option<Language>; 5] = [
+    None,
+    Some(Language::En),
+    Some(Language::PtBr),
+    Some(Language::ZhCn),
+    Some(Language::ZhTw),
+];
 
 /// How often sensors are read and the overlay redrawn. One second is the
 /// usual default of HWiNFO and Afterburner; faster costs CPU time.
@@ -24,7 +32,8 @@ pub enum Setting {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    pub language: Language,
+    /// `None` follows the language of Windows.
+    pub language: Option<Language>,
     pub update_interval_ms: u32,
     pub sections: Sections,
 }
@@ -107,11 +116,21 @@ mod tests {
     #[test]
     fn choices_wrap_around() {
         let mut settings = Settings::default();
-        assert_eq!(settings.language, Language::PtBr);
-        settings.cycle(Setting::Language);
-        assert_eq!(settings.language, Language::En);
-        settings.cycle(Setting::Language);
-        assert_eq!(settings.language, Language::PtBr);
+        let languages: Vec<Option<Language>> = (0..5)
+            .map(|_| {
+                settings.cycle(Setting::Language);
+                settings.language
+            })
+            .collect();
+        assert_eq!(
+            languages,
+            LANGUAGES[1..]
+                .iter()
+                .chain(&LANGUAGES[..1])
+                .copied()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(Settings::default().language, None);
 
         let intervals: Vec<u32> = (0..3)
             .map(|_| {
