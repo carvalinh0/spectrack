@@ -152,6 +152,7 @@ Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas d
 Como no Afterburner, com o visual de `infos.png`:
 - **Nomes:** cada componente (cada GPU, CPU, pente, disco, ventoinha) tem o nome detectado, como "GeForce RTX 4070 SUPER" ou "Ryzen 7 9800X3D". Por componente, a pessoa escolhe mostrar o nome, um rótulo curto editável ("GPU1") ou nada. Vários do mesmo tipo aparecem separados.
 - **Blocos:** a sobreposição é uma lista de blocos, um por componente, mais o de quadros. As métricas de um bloco ficam juntas, uma embaixo da outra (uso e consumo da CPU nunca separados por métrica de outro componente). A ordem dos blocos e a das métricas dentro de cada bloco são configuráveis.
+- **Categorias próprias (pedido de 2026-12-13):** `[ + ]` > Enter > nome > Enter cria uma categoria; dentro dela, `[ + ]` lista as métricas para adicionar. Uma categoria pode misturar componentes, e a métrica adicionada aparece nela e continua no bloco de origem. Qualquer bloco pode ser apagado, inclusive os padrão; suas métricas continuam na lista do `[ + ]`.
 - **Por métrica:** ligada ou desligada; formato texto, barra, gráfico ou texto e gráfico ao mesmo tempo; cor do texto e do gráfico; tamanho normal ou grande; rótulo editável; mínimo e máximo do gráfico. A largura e a altura da sobreposição se ajustam ao que está ligado.
 - **Por núcleo e por thread:** em grade compacta, várias por linha, para 16 threads não virarem 16 linhas. A forma é aprovada por você lado a lado com `infos.png`.
 - **Privilégio e suporte:** ao iniciar, o app verifica o que consegue ler. Na aba Estatísticas, o que não dá fica desabilitado: "não suportado" quando o hardware ou o driver não oferece, ou o acesso que falta ("requer executar como administrador", "requer administrador e o driver PawnIO"). As de chamada não documentada dizem também "pode parar de funcionar após atualização do driver". As novas começam desligadas; o padrão na tela continua o mesmo. A meta é mostrar o maior número possível de informações.
@@ -170,7 +171,7 @@ O app desenha a imagem e a janela por cima a mostra.
 - **Info:** sistema, programa e jogo atual, com copiar linha e copiar tudo.
 - **Jogo:** só aparece com jogo detectado; perfil.
 
-Navegação por setas + Enter e mouse; Esc fecha; rodapé com os atalhos, como em `configurações.png`.
+Navegação por setas + Enter e mouse; Esc fecha; rodapé com os atalhos, como em `configurações.png`. Enter numa opção mostra `< valor >`: ←/→ escolhem e Enter confirma; sem opção aberta, ←/→ trocam de página. O ponteiro do mouse move o foco sem clicar. Opacidade do texto e dos gráficos são separadas, e uma cor pode ser digitada em hexadecimal (pedidos de 2026-12-13).
 
 ## Passos de implementação
 Todos entram na mesma versão.
