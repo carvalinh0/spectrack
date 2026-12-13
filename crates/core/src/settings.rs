@@ -341,10 +341,17 @@ mod tests {
         assert_eq!(settings.move_block(1, false), 2);
         assert_eq!(
             kinds(&settings),
-            [Kind::Frames, Kind::Gpu, Kind::Cpu, Kind::Memory]
+            [
+                Kind::Frames,
+                Kind::Gpu,
+                Kind::Cpu,
+                Kind::Memory,
+                Kind::Program,
+                Kind::Spectrack
+            ]
         );
         assert_eq!(settings.move_block(0, true), 0);
-        assert_eq!(settings.move_block(3, false), 3);
+        assert_eq!(settings.move_block(5, false), 5);
         let metrics = |s: &Settings| -> Vec<Metric> {
             s.layout.blocks[2].items.iter().map(|i| i.metric).collect()
         };

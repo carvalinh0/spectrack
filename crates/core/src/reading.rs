@@ -9,6 +9,10 @@ pub enum Kind {
     Cpu,
     Gpu,
     Memory,
+    /// The program in focus; its detected name is the block's name.
+    Program,
+    /// Spectrack itself.
+    Spectrack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +43,13 @@ pub enum Metric {
     Memory,
     /// Usage of each hardware thread in percent, as `Value::List`.
     ThreadUsage,
+    /// The file name of the program's executable, as `Value::Text`.
+    Executable,
+    /// The version in the executable's file, read without opening the
+    /// process, as `Value::Text`.
+    FileVersion,
+    /// Such as "D3D12", as `Value::Text`.
+    GraphicsApi,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +62,7 @@ pub enum Value {
     },
     /// One value per part of a component, such as each CPU thread.
     List(Vec<f32>),
+    Text(String),
 }
 
 /// Whether a metric can be read here, and if not, what is missing.

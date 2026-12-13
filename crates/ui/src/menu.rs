@@ -571,6 +571,8 @@ fn kind_key(kind: Kind) -> &'static str {
         Kind::Cpu => "cpu",
         Kind::Gpu => "gpu",
         Kind::Memory => "memory",
+        Kind::Program => "program",
+        Kind::Spectrack => "spectrack",
     }
 }
 
@@ -585,6 +587,9 @@ fn metric_key(metric: Metric) -> &'static str {
         Metric::Temperature => "temperature",
         Metric::Memory => "memory",
         Metric::ThreadUsage => "thread_usage",
+        Metric::Executable => "executable",
+        Metric::FileVersion => "file_version",
+        Metric::GraphicsApi => "graphics_api",
     }
 }
 
@@ -939,7 +944,7 @@ mod tests {
                 "  RAM in use",
             ]
         );
-        assert!(row(&screen, 1).ends_with("1/16"));
+        assert!(row(&screen, 1).ends_with("1/22"));
         assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
         assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
     }
@@ -953,16 +958,16 @@ mod tests {
         };
         settings.layout.add_detected(&[second]);
         let count = Tab::Stats.rows(&settings.layout).len();
-        assert_eq!(count, 20);
+        assert_eq!(count, 26);
         press(&mut menu, &mut settings, &[Input::Right]);
         press(&mut menu, &mut settings, &vec![Input::Down; count]);
         let screen = screen_of(&menu, &settings, &readable());
         let shown = labels(&screen, MAX_ROWS);
-        assert_eq!(shown[0], "  1% low");
-        assert_eq!(shown[6], "GPU1");
-        assert_eq!(shown[10], "GPU2");
-        assert_eq!(shown[15], "  RAM in use");
-        assert!(row(&screen, 1).ends_with("20/20"));
+        assert_eq!(shown[0], "GPU1");
+        assert_eq!(shown[4], "GPU2");
+        assert_eq!(shown[8], "RAM");
+        assert_eq!(shown[15], "  Spectrack version");
+        assert!(row(&screen, 1).ends_with("26/26"));
         let bottom = ROWS_TOP + MAX_ROWS - 1;
         let selection = color(Theme::default().selection);
         assert_eq!(screen.buffer[(0, bottom)].bg, selection);
@@ -1003,7 +1008,9 @@ mod tests {
             .iter()
             .map(|b| b.component.kind)
             .collect();
-        assert_eq!(kinds, [Kind::Frames, Kind::Gpu, Kind::Cpu, Kind::Memory]);
+        let rest = [Kind::Memory, Kind::Program, Kind::Spectrack];
+        assert_eq!(kinds[..3], [Kind::Frames, Kind::Gpu, Kind::Cpu]);
+        assert_eq!(kinds[3..], rest);
         assert_eq!(menu.row, 10);
         let screen = screen_of(&menu, &settings, &readable());
         assert_eq!(labels(&screen, 11)[10], "CPU");
