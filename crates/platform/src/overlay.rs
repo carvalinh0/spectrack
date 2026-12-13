@@ -21,11 +21,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
-    HTCAPTION, HWND_TOPMOST, MSG, PostQuitMessage, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_NCHITTEST, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    HTCAPTION, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_DESTROY,
+    WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 /// Keeps the overlay off the monitor's outermost pixels when it snaps.
@@ -35,6 +35,9 @@ const SNAP_MARGIN: i32 = 8;
 const BASE_DPI: u32 = 96;
 
 const MENU_HOTKEY_ID: i32 = 1;
+
+/// Posted by the overlay when a drag ends, for the loop that owns the menu.
+const OVERLAY_DROPPED: u32 = WM_APP;
 
 /// Topmost, out of the taskbar and the Alt+Tab list.
 const BASE_STYLE: WINDOW_EX_STYLE = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -134,6 +137,10 @@ impl Windows {
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: as above; the windows belong to this thread.
         while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
+            if message.message == OVERLAY_DROPPED {
+                self.focus_menu();
+                continue;
+            }
             match self.event(&message) {
                 Some(event) => {
                     app.handle(event);
@@ -194,6 +201,16 @@ impl Windows {
             ShowWindow(self.menu, SW_SHOW);
             SetForegroundWindow(self.menu);
             set_style(self.overlay, OVERLAY_STYLE);
+        }
+    }
+
+    /// The move loop of a drag takes the focus from the menu, which would
+    /// leave Esc and the arrows with nowhere to go.
+    fn focus_menu(&self) {
+        if self.menu_open {
+            // SAFETY: live window of this thread; the drag was the last input,
+            // so this process may take the foreground.
+            unsafe { SetForegroundWindow(self.menu) };
         }
     }
 
@@ -353,6 +370,7 @@ unsafe extern "system" fn overlay_proc(
             WM_NCHITTEST => HTCAPTION as LRESULT,
             WM_EXITSIZEMOVE => {
                 snap(window);
+                PostMessageW(window, OVERLAY_DROPPED, 0, 0);
                 0
             }
             WM_DESTROY => {
