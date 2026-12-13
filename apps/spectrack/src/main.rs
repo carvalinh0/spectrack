@@ -1,24 +1,24 @@
 //! The executable. Data flows: sensors and frame times (`platform`)
 //! → `core` → `ui` grid → `render` → overlay window.
 //!
-//! For now the overlay shows sample data: fixed sensor values, and FPS and
-//! lows computed by `core` from sample frame times. F10 opens the settings
-//! menu. Until the tray icon (step 5), closing the console ends the program.
+//! Frames come from PresentMon, for the program whose window has the focus.
+//! The CPU, GPU and memory values are still fixed samples until their
+//! sensors land (steps 4b to 4e). F10 opens the settings menu. Until the
+//! tray icon (step 5), closing the console ends the program.
 
-use spectrack_core::frames::{FrameWindow, Lows};
+use spectrack_core::capture::{Capture, ProcessSummary};
+use spectrack_core::frames::Lows;
 use spectrack_core::i18n::{Language, Texts};
+use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
 use spectrack_core::theme::Theme;
-use spectrack_platform::{App, Event, Frame, Image, Key};
+use spectrack_platform::{App, Event, Frame, FramesStatus, Image, Key, PresentMon};
 use spectrack_render::{Fonts, Opacity};
 use spectrack_ui::{Action, Input, Menu, Screen};
 
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
 const GRAPH_FRAMES: usize = 110;
-
-/// About 31 s at 60 fps, a little more than the lows' window.
-const SAMPLE_FRAMES: usize = 1900;
 
 /// Virtual-key code of F10, the default menu key, and its name on screen.
 const MENU_KEY: u16 = 0x79;
@@ -28,9 +28,10 @@ const MENU_KEY_NAME: &str = "F10";
 const MENU_ALPHA: u8 = 255;
 
 fn main() -> std::io::Result<()> {
-    let frames = sample_frames();
+    let mut frames = Frames::start();
+    frames.update();
     let mut settings = Settings::default();
-    let snapshot = sample_snapshot(&frames, settings.lows);
+    let snapshot = snapshot(&frames, settings.lows);
     settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
         settings,
@@ -50,7 +51,7 @@ struct Spectrack {
     menu: Option<Menu>,
     theme: Theme,
     fonts: Fonts,
-    frames: FrameWindow,
+    frames: Frames,
     /// Rebuilt each frame from `frames`, so the lows follow the setting.
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
@@ -59,7 +60,7 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
-        self.snapshot = sample_snapshot(&self.frames, self.settings.lows);
+        self.snapshot = snapshot(&self.frames, self.settings.lows);
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -86,8 +87,16 @@ impl App for Spectrack {
         }
     }
 
+    fn tick_ms(&self) -> u32 {
+        self.settings.update_interval_ms
+    }
+
     fn handle(&mut self, event: Event) -> bool {
         let input = match event {
+            Event::Tick => {
+                self.frames.update();
+                return true;
+            }
             Event::MenuKey => {
                 self.menu = match self.menu {
                     Some(_) => None,
@@ -174,22 +183,108 @@ fn input_of(key: Key) -> Input {
     }
 }
 
-/// Frame times of a plausible 60 fps game, with a hitch every 37 frames so
-/// the graph shows spikes as in `infos.png`.
-fn sample_frames() -> FrameWindow {
-    let mut frames = FrameWindow::default();
-    for i in 0..SAMPLE_FRAMES {
-        frames.push(if i % 37 == 36 {
-            31.0
-        } else {
-            15.2 + (i * 7 % 5) as f32 * 0.8
-        });
-    }
-    frames
+/// Frames from PresentMon, kept for the program in focus.
+struct Frames {
+    /// `None` when PresentMon could not start, such as when it is missing.
+    presentmon: Option<PresentMon>,
+    /// Read from PresentMon's first line.
+    columns: Option<Columns>,
+    capture: Capture,
+    support: Support,
+    /// The program in focus, kept while Spectrack's own menu has the focus.
+    process_id: Option<u32>,
 }
 
-/// Fixed sensors, and FPS and lows from `frames`.
-fn sample_snapshot(frames: &FrameWindow, lows: Lows) -> Snapshot {
+impl Frames {
+    fn start() -> Self {
+        let presentmon = PresentMon::start().ok();
+        Self {
+            support: if presentmon.is_some() {
+                Support::Yes
+            } else {
+                Support::Unsupported
+            },
+            presentmon,
+            columns: None,
+            capture: Capture::default(),
+            process_id: None,
+        }
+    }
+
+    /// Takes the frames PresentMon wrote since the last update.
+    fn update(&mut self) {
+        if let Some(presentmon) = &mut self.presentmon {
+            for line in presentmon.lines() {
+                match &self.columns {
+                    Some(columns) => columns
+                        .parse(&line)
+                        .into_iter()
+                        .for_each(|present| self.capture.push(present)),
+                    None => self.columns = Columns::from_header(&line),
+                }
+            }
+            self.support = match presentmon.status() {
+                FramesStatus::Running => Support::Yes,
+                FramesStatus::NeedsAdmin => Support::NeedsAdmin,
+                FramesStatus::Stopped => Support::Unsupported,
+            };
+        }
+        let own = std::process::id();
+        if let Some(focus) = spectrack_platform::foreground_process_id().filter(|&id| id != own) {
+            self.process_id = Some(focus);
+        }
+    }
+
+    fn summary(&self, lows: Lows) -> Option<ProcessSummary> {
+        self.capture.summary(self.process_id?, lows)
+    }
+
+    fn history(&self) -> Vec<f32> {
+        self.process_id
+            .map_or_else(Vec::new, |id| self.capture.latest(id, GRAPH_FRAMES))
+    }
+}
+
+/// Every frames metric of the program in focus; `—` for what it lacks.
+fn frame_readings(
+    summary: Option<&ProcessSummary>,
+    history: Vec<f32>,
+    support: Support,
+) -> Vec<Reading> {
+    let reading = |metric: Metric, value: Option<Value>| Reading {
+        component: Component::first(Kind::Frames),
+        metric,
+        support,
+        value,
+        history: Vec::new(),
+    };
+    let number = |metric: Metric, pick: fn(&ProcessSummary) -> Option<f32>| {
+        reading(metric, summary.and_then(pick).map(Value::Number))
+    };
+    vec![
+        number(Metric::Fps, |s| s.frames.fps),
+        number(Metric::FrameGeneration, |s| s.displayed_fps),
+        Reading {
+            history,
+            ..number(Metric::FrameTime, |s| s.frames.frame_time_ms)
+        },
+        number(Metric::Low1, |s| s.frames.low_1_fps),
+        number(Metric::Low01, |s| s.frames.low_01_fps),
+        number(Metric::DisplayLatency, |s| s.display_latency_ms),
+        number(Metric::ClickLatency, |s| s.click_latency_ms),
+        number(Metric::PcLatency, |s| s.pc_latency_ms),
+        number(Metric::GpuBusy, |s| s.gpu_busy_ms),
+        number(Metric::DroppedFrames, |s| Some(s.dropped as f32)),
+        reading(
+            Metric::PresentMode,
+            summary.map(|s| Value::Text(s.present_mode.clone())),
+        ),
+    ]
+}
+
+/// Frames of the program in focus, and fixed samples for the sensors that
+/// are not read yet.
+fn snapshot(frames: &Frames, lows: Lows) -> Snapshot {
     let summary = frames.summary(lows);
     let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
         component: Component::first(kind),
@@ -208,51 +303,42 @@ fn sample_snapshot(frames: &FrameWindow, lows: Lows) -> Snapshot {
             Some(Value::Ratio { used, total, part }),
         )
     };
-    let frame_time = Reading {
-        history: frames.latest(GRAPH_FRAMES),
-        ..number(Kind::Frames, Metric::FrameTime, summary.frame_time_ms)
+    let text = |kind: Kind, metric: Metric, text: Option<&str>| {
+        reading(kind, metric, text.map(|text| Value::Text(text.to_string())))
     };
-    let text = |kind: Kind, metric: Metric, text: &str| {
-        reading(kind, metric, Some(Value::Text(text.to_string())))
-    };
-    Snapshot {
-        names: vec![
-            (Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into()),
-            (Component::first(Kind::Gpu), "GeForce RTX 4070 SUPER".into()),
-            (Component::first(Kind::Program), "Cyberpunk 2077".into()),
-        ],
-        readings: vec![
-            number(Kind::Frames, Metric::Fps, summary.fps),
-            number(
-                Kind::Frames,
-                Metric::FrameGeneration,
-                summary.fps.map(|fps| fps * 2.0),
-            ),
-            frame_time,
-            number(Kind::Frames, Metric::Low1, summary.low_1_fps),
-            number(Kind::Frames, Metric::Low01, summary.low_01_fps),
-            number(Kind::Cpu, Metric::Usage, Some(37.0)),
-            number(Kind::Cpu, Metric::Temperature, Some(62.0)),
-            reading(
-                Kind::Cpu,
-                Metric::ThreadUsage,
-                Some(Value::List(vec![
-                    88.0, 72.0, 64.0, 51.0, 47.0, 40.0, 36.0, 33.0, 29.0, 24.0, 18.0, 15.0, 11.0,
-                    8.0, 5.0, 2.0,
-                ])),
-            ),
-            number(Kind::Gpu, Metric::Usage, Some(98.0)),
-            number(Kind::Gpu, Metric::Temperature, Some(71.0)),
-            memory(Kind::Gpu, 8.1, 12.0, Some(6.8)),
-            memory(Kind::Memory, 14.2, 31.9, None),
-            text(Kind::Program, Metric::Executable, "Cyberpunk2077.exe"),
-            text(Kind::Program, Metric::FileVersion, "2.21.0.0"),
-            text(Kind::Program, Metric::GraphicsApi, "D3D12"),
-            text(
-                Kind::Spectrack,
-                Metric::FileVersion,
-                env!("CARGO_PKG_VERSION"),
-            ),
-        ],
-    }
+    let program = summary.as_ref().map(|s| s.application.as_str());
+    let mut readings = frame_readings(summary.as_ref(), frames.history(), frames.support);
+    readings.extend([
+        number(Kind::Cpu, Metric::Usage, Some(37.0)),
+        number(Kind::Cpu, Metric::Temperature, Some(62.0)),
+        reading(
+            Kind::Cpu,
+            Metric::ThreadUsage,
+            Some(Value::List(vec![
+                88.0, 72.0, 64.0, 51.0, 47.0, 40.0, 36.0, 33.0, 29.0, 24.0, 18.0, 15.0, 11.0, 8.0,
+                5.0, 2.0,
+            ])),
+        ),
+        number(Kind::Gpu, Metric::Usage, Some(98.0)),
+        number(Kind::Gpu, Metric::Temperature, Some(71.0)),
+        memory(Kind::Gpu, 8.1, 12.0, Some(6.8)),
+        memory(Kind::Memory, 14.2, 31.9, None),
+        text(Kind::Program, Metric::Executable, program),
+        text(
+            Kind::Program,
+            Metric::GraphicsApi,
+            summary.as_ref().map(|s| s.runtime.as_str()),
+        ),
+        text(
+            Kind::Spectrack,
+            Metric::FileVersion,
+            Some(env!("CARGO_PKG_VERSION")),
+        ),
+    ]);
+    let mut names = vec![
+        (Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into()),
+        (Component::first(Kind::Gpu), "GeForce RTX 4070 SUPER".into()),
+    ];
+    names.extend(program.map(|name| (Component::first(Kind::Program), name.to_string())));
+    Snapshot { names, readings }
 }

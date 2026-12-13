@@ -22,11 +22,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
     HTCAPTION, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE, WM_APP, WM_CHAR,
-    WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
+    WM_APP, WM_CHAR, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 /// Keeps the overlay off the monitor's outermost pixels when it snaps.
@@ -36,6 +36,8 @@ const SNAP_MARGIN: i32 = 8;
 const BASE_DPI: u32 = 96;
 
 const MENU_HOTKEY_ID: i32 = 1;
+
+const TICK_TIMER_ID: usize = 1;
 
 /// Posted by the overlay when a drag ends, for the loop that owns the menu.
 const OVERLAY_DROPPED: u32 = WM_APP;
@@ -87,10 +89,15 @@ pub enum Event {
     /// Whole wheel notches with the pointer at this point of the menu, in
     /// the same pixels as `Click`; positive scrolls down.
     Wheel { notches: i16, x: u32, y: u32 },
+    /// The update interval passed: read the sensors and frames again.
+    Tick,
 }
 
 pub trait App {
     fn frame(&mut self) -> Frame;
+    /// How often `Event::Tick` comes, asked again after every event so a
+    /// changed setting applies at once.
+    fn tick_ms(&self) -> u32;
     /// Returns whether the windows must be drawn again. The pointer moves
     /// many times a second, so a move that changes nothing should say no.
     fn handle(&mut self, event: Event) -> bool;
@@ -128,6 +135,7 @@ pub fn run(app: &mut dyn App, menu_key: u16) -> io::Result<()> {
         menu_open: false,
         game: null_mut(),
         wheel: 0,
+        tick_ms: 0,
     };
     let result = windows.run(app);
     // SAFETY: plain call for the hotkey registered above.
@@ -144,11 +152,14 @@ struct Windows {
     game: HWND,
     /// Wheel delta short of a whole notch, see `wheel_notches`.
     wheel: i32,
+    /// The interval the tick timer runs at; 0 before it is armed.
+    tick_ms: u32,
 }
 
 impl Windows {
     fn run(&mut self, app: &mut dyn App) -> io::Result<()> {
         self.show(app.frame())?;
+        self.arm_tick(app.tick_ms());
         // SAFETY: `message` outlives every call that writes to it.
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: as above; the windows belong to this thread.
@@ -162,6 +173,7 @@ impl Windows {
                     if app.handle(event) {
                         self.show(app.frame())?;
                     }
+                    self.arm_tick(app.tick_ms());
                 }
                 // SAFETY: `message` came from `GetMessageW`.
                 None => unsafe {
@@ -201,7 +213,18 @@ impl Windows {
                 })
             }
             WM_MOUSEWHEEL if message.hwnd == self.menu => self.wheel(message),
+            WM_TIMER if message.hwnd == self.overlay => Some(Event::Tick),
             _ => None,
+        }
+    }
+
+    /// Setting the same timer id again replaces its interval.
+    fn arm_tick(&mut self, tick_ms: u32) {
+        if tick_ms != self.tick_ms {
+            self.tick_ms = tick_ms;
+            // SAFETY: live window of this thread; no callback, so the timer
+            // arrives as `WM_TIMER` in this loop.
+            unsafe { SetTimer(self.overlay, TICK_TIMER_ID, tick_ms, None) };
         }
     }
 

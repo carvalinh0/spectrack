@@ -2,9 +2,13 @@
 //! tray and the overlay windows. Kept in one crate so the rest of the
 //! workspace stays portable.
 
+mod foreground;
 mod layered_window;
 mod locale;
 mod overlay;
+mod presentmon;
 
+pub use foreground::foreground_process_id;
 pub use locale::user_language;
 pub use overlay::{App, Event, Frame, Image, Key, run};
+pub use presentmon::{FramesStatus, PresentMon};
