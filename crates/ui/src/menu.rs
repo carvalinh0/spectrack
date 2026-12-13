@@ -123,6 +123,11 @@ pub enum Input {
         column: u16,
         row: u16,
     },
+    /// The pointer moved to this cell.
+    Hover {
+        column: u16,
+        row: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +151,9 @@ impl Menu {
     /// Up and Down move between rows, Left and Right between tabs, both
     /// stopping at the ends; Enter acts on the selected row and Esc goes back
     /// one level. A click selects a tab or a row, and a click on the selected
-    /// row acts on it. Enter on a setting opens it as a choice: see `choose`.
+    /// row acts on it. The pointer selects the row under it, but not a tab,
+    /// and not while a choice is open or text is typed. Enter on a setting
+    /// opens it as a choice: see `choose`.
     pub fn handle(
         &mut self,
         input: Input,
@@ -177,6 +184,11 @@ impl Menu {
             Input::MoveUp => self.move_row(true, settings),
             Input::MoveDown => self.move_row(false, settings),
             Input::Click { column, row } => self.click(column, row, settings, snapshot, texts),
+            Input::Hover { row, .. } => {
+                if let Some(index) = self.row_at(row, &settings.layout) {
+                    *self.cursor() = index;
+                }
+            }
             Input::Left | Input::Right | Input::Backspace | Input::Char(_) => {}
         }
         Action::Stay
@@ -436,15 +448,19 @@ impl Menu {
             }
             return;
         }
-        let index = row
-            .checked_sub(ROWS_TOP)
-            .filter(|shown| *shown < MAX_ROWS)
-            .map(|shown| self.top() + usize::from(shown));
-        match index.filter(|i| *i < self.rows(&settings.layout).len()) {
+        match self.row_at(row, &settings.layout) {
             Some(index) if index == self.position() => self.activate(settings, snapshot),
             Some(index) => *self.cursor() = index,
             None => {}
         }
+    }
+
+    /// The list or page row drawn at screen row `row`, if any.
+    fn row_at(&self, row: u16, layout: &Layout) -> Option<usize> {
+        row.checked_sub(ROWS_TOP)
+            .filter(|shown| *shown < MAX_ROWS)
+            .map(|shown| self.top() + usize::from(shown))
+            .filter(|index| *index < self.rows(layout).len())
     }
 
     /// In a page, the path to what it sets.
@@ -1016,6 +1032,63 @@ mod tests {
         assert_eq!(settings.update_interval_ms, 1000);
         press(&mut menu, &mut settings, &[click(5), Input::Right]);
         assert_eq!((settings.update_interval_ms, menu.tab), (1000, 1));
+    }
+
+    #[test]
+    fn the_pointer_selects_the_row_under_it_so_one_click_acts() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let hover = |row| Input::Hover { column: 5, row };
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Right, hover(ROWS_TOP + 7)],
+        );
+        assert_eq!((menu.tab, menu.row), (1, CPU_USAGE_ROW));
+        let general_tab = tab_spans(&texts())[0].start;
+        press(&mut menu, &mut settings, &[hover(0)]);
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Hover {
+                column: general_tab,
+                row: 0,
+            }],
+        );
+        press(&mut menu, &mut settings, &[hover(ROWS_TOP + MAX_ROWS)]);
+        assert_eq!((menu.tab, menu.row, menu.page), (1, CPU_USAGE_ROW, None));
+        let cpu_row = ROWS_TOP + CPU_USAGE_ROW as u16;
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Click {
+                column: 5,
+                row: cpu_row,
+            }],
+        );
+        assert_eq!(menu.page.map(|p| p.target), Some(Target::Item(1, 0)));
+    }
+
+    #[test]
+    fn the_pointer_leaves_an_open_choice_or_typing_where_it_is() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let hover = |row| Input::Hover { column: 5, row };
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Down, Input::Enter, hover(ROWS_TOP + 3)],
+        );
+        assert!(menu.choosing.is_some());
+        press(&mut menu, &mut settings, &[Input::Right, Input::Enter]);
+        assert_eq!((menu.row, settings.update_interval_ms), (1, 500));
+
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; 10]);
+        inputs.extend([Input::Enter, Input::Down, Input::Enter, hover(ROWS_TOP)]);
+        press(&mut menu, &mut settings, &inputs);
+        assert_eq!(
+            (menu.editing.as_deref(), menu.page.map(|p| p.row)),
+            (Some(""), Some(1))
+        );
     }
 
     #[test]
