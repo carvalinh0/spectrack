@@ -92,7 +92,7 @@ Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas d
 | VRAM do jogo | contadores "GPU Process Memory" do Windows | U | ✓ (o NVML não dá VRAM por processo no Windows) |
 | Consumo (W) e % do limite | NVML | U | ✓ |
 | Tensão | NVAPI, chamada não documentada | U | ? |
-| Ventoinhas: % e RPM, cada uma | NVML | U | % ✓; RPM ? (função recente do NVML) |
+| Ventoinhas: % e RPM, cada uma | NVML | U | % ✓; RPM ✓ no driver 621.40 (função recente do NVML; driver antigo mostra —) |
 | Limitadores | NVML, motivos de redução de clock | U | ~ energia, temperatura e ociosidade ✓; tensão e "OV max" só por NVAPI não documentada ? |
 | Uso por engine (3D, Compute, Copy, Decode, Encode), total e do jogo | contadores "GPU Engine" do Windows, D3DKMT | U | ✓ |
 | Orçamento de VRAM e vazamento para a RAM | contadores "GPU Process Memory" (dedicada e compartilhada do jogo) | U | ~ o vazamento (memória compartilhada do jogo) ✓; o orçamento que o Windows deu ao jogo ✗: `QueryVideoMemoryInfo` só informa o do processo que chama |
@@ -185,7 +185,7 @@ Todos entram na mesma versão.
 3b. **Exibição configurável**, com dados fixos: blocos por componente, nomes, formato, cor e tamanho por métrica, grade por núcleo e marcas de privilégio. Vem antes dos sensores para as métricas novas já entrarem no formato final.
 4. **Sensores e FPS**, em partes, primeiro o seu hardware (ver "Catálogo de métricas"):
    - 4a. Quadros e latência por ETW.
-   - 4b. GPU NVIDIA (NVML) e contadores de GPU do Windows.
+   - 4b. GPU NVIDIA (NVML) e contadores de GPU do Windows. O NVML vem da cópia do driver em System32 e é lido numa thread própria (uma amostra leva ~40 ms, pela vazão PCIe); os contadores nomeiam a GPU pelo LUID do adaptador, ligado ao endereço PCI que o NVML dá.
    - 4c. CPU e memória: Windows e PawnIO AMD.
    - 4d. Kernel, disco, rede, SMART, placa-mãe (Super I/O), pentes (SMBus), bateria, contadores à escolha, ponte HWiNFO e AIDA64.
    - 4e. Chamadas não documentadas (NVAPI da NVIDIA, tabela do SMU da AMD), só com a sua aprovação.
