@@ -117,6 +117,12 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
         | Metric::FrameGeneration
         | Metric::Low1
         | Metric::Low01
+        | Metric::DisplayLatency
+        | Metric::ClickLatency
+        | Metric::PcLatency
+        | Metric::GpuBusy
+        | Metric::PresentMode
+        | Metric::DroppedFrames
         | Metric::Executable
         | Metric::FileVersion
         | Metric::GraphicsApi => &[Graph::None],
@@ -245,6 +251,12 @@ impl Default for Layout {
                     Item::new(c, Metric::FrameTime, Graph::Bars),
                     Item::new(c, Metric::Low1, Graph::None),
                     Item::new(c, Metric::Low01, Graph::None),
+                    text(c, Metric::DisplayLatency),
+                    text(c, Metric::ClickLatency),
+                    text(c, Metric::PcLatency),
+                    text(c, Metric::GpuBusy),
+                    text(c, Metric::PresentMode),
+                    text(c, Metric::DroppedFrames),
                 ]
             }),
             block(Kind::Cpu, &|c| vec![usage(c), temperature(c), threads(c)]),
@@ -292,7 +304,7 @@ mod tests {
                 Kind::Spectrack
             ]
         );
-        assert_eq!(shown.len(), 16);
+        assert_eq!(shown.len(), 22);
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
@@ -307,6 +319,12 @@ mod tests {
         assert_eq!(
             hidden,
             [
+                Metric::DisplayLatency,
+                Metric::ClickLatency,
+                Metric::PcLatency,
+                Metric::GpuBusy,
+                Metric::PresentMode,
+                Metric::DroppedFrames,
                 Metric::ThreadUsage,
                 Metric::Executable,
                 Metric::FileVersion,
@@ -403,7 +421,7 @@ mod tests {
         });
         layout.blocks.retain(|b| b.component.is_none());
         let offered = layout.addable(0);
-        assert_eq!(offered.len(), 16 + 3 - 1);
+        assert_eq!(offered.len(), 22 + 3 - 1);
         assert!(offered.iter().all(|item| item.shown));
         let has = |component, metric| {
             offered

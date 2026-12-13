@@ -3,10 +3,12 @@
 //! deterministic and testable with plain data.
 #![forbid(unsafe_code)]
 
+pub mod capture;
 pub mod display;
 pub mod format;
 pub mod frames;
 pub mod i18n;
+pub mod presentmon;
 pub mod reading;
 pub mod settings;
 pub mod theme;

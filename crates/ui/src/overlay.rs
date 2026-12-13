@@ -496,6 +496,12 @@ fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str
     match (component.kind, metric) {
         (_, Metric::Low1) => Some(texts.get("overlay.low_1")),
         (_, Metric::Low01) => Some(texts.get("overlay.low_01")),
+        (_, Metric::DisplayLatency) => Some(texts.get("overlay.display_latency")),
+        (_, Metric::ClickLatency) => Some(texts.get("overlay.click_latency")),
+        (_, Metric::PcLatency) => Some(texts.get("overlay.pc_latency")),
+        (_, Metric::GpuBusy) => Some(texts.get("overlay.gpu_busy")),
+        (_, Metric::PresentMode) => Some(texts.get("overlay.present_mode")),
+        (_, Metric::DroppedFrames) => Some(texts.get("overlay.dropped_frames")),
         (Kind::Gpu, Metric::Memory) => Some(texts.get("overlay.vram")),
         (Kind::Program, Metric::Executable) => Some(texts.get("overlay.executable")),
         (Kind::Program, Metric::FileVersion) => Some(texts.get("overlay.version")),
@@ -526,12 +532,18 @@ fn slots(reading: &Reading) -> Slots {
         }
         (Metric::Memory, None) => Slots::Wide(format!("{} GB", format::pair(None, None))),
         (Metric::Temperature, _) => Slots::One(with_unit(format::whole(number(reading)), " °C")),
-        (Metric::Executable | Metric::FileVersion | Metric::GraphicsApi, value) => {
-            Slots::Wide(match value {
-                Some(Value::Text(text)) => text.clone(),
-                _ => MISSING.to_string(),
-            })
-        }
+        (
+            Metric::DisplayLatency | Metric::ClickLatency | Metric::PcLatency | Metric::GpuBusy,
+            _,
+        ) => Slots::Wide(with_unit(format::one_decimal(number(reading)), " ms")),
+        (Metric::DroppedFrames, _) => Slots::Wide(format::whole(number(reading))),
+        (
+            Metric::Executable | Metric::FileVersion | Metric::GraphicsApi | Metric::PresentMode,
+            value,
+        ) => Slots::Wide(match value {
+            Some(Value::Text(text)) => text.clone(),
+            _ => MISSING.to_string(),
+        }),
         _ => Slots::One(with_unit(format::whole(number(reading)), "%")),
     }
 }
@@ -865,6 +877,40 @@ mod tests {
             _ => None,
         });
         assert_eq!(hint_row, Some(5));
+    }
+
+    #[test]
+    fn frame_latency_rows_have_labels_units_and_a_dash_when_missing() {
+        let mut layout = Layout::default();
+        for item in &mut layout.blocks[0].items {
+            item.shown = true;
+        }
+        let mut snapshot = sample();
+        snapshot.readings.extend([
+            number(Kind::Frames, Metric::DisplayLatency, 31.26),
+            reading(Kind::Frames, Metric::ClickLatency, None),
+            number(Kind::Frames, Metric::PcLatency, 24.0),
+            number(Kind::Frames, Metric::GpuBusy, 8.04),
+            reading(
+                Kind::Frames,
+                Metric::PresentMode,
+                Some(Value::Text("Composed: Flip".into())),
+            ),
+            number(Kind::Frames, Metric::DroppedFrames, 3.0),
+        ]);
+        let screen = screen_of(&snapshot, &layout);
+        let rows: Vec<String> = (6..12).map(|y| row(&screen, y)).collect();
+        assert_eq!(
+            rows,
+            [
+                format!("latency{}31.3 ms", " ".repeat(16)),
+                format!("click{}—", " ".repeat(24)),
+                format!("PC latency{}24.0 ms", " ".repeat(13)),
+                format!("GPU busy{}8.0 ms", " ".repeat(16)),
+                format!("mode{}Composed: Flip", " ".repeat(12)),
+                format!("dropped{}3", " ".repeat(22)),
+            ]
+        );
     }
 
     #[test]

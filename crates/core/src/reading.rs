@@ -37,6 +37,19 @@ pub enum Metric {
     FrameTime,
     Low1,
     Low01,
+    /// From the start of a frame on the CPU until it is on the screen.
+    DisplayLatency,
+    /// From a mouse click until the frame that answers it is on the screen.
+    ClickLatency,
+    /// NVIDIA Reflex's own measure, only in games that send its markers.
+    PcLatency,
+    /// How long the GPU worked on each frame.
+    GpuBusy,
+    /// How frames reach the screen, such as "Hardware: Independent Flip",
+    /// as `Value::Text`.
+    PresentMode,
+    /// Frames that never reached the screen in the lows' window.
+    DroppedFrames,
     Usage,
     Temperature,
     /// Used and total memory; for a GPU, `part` is the game's share.
