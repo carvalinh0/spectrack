@@ -309,6 +309,7 @@ dependencies = [
 name = "spectrack-platform"
 version = "0.0.0"
 dependencies = [
+ "spectrack-core",
  "windows-sys",
 ]
 
