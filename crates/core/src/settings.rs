@@ -177,6 +177,20 @@ impl Settings {
         };
     }
 
+    /// A typed `#RRGGBB` sets the value's color and an empty text brings
+    /// back the theme's. Anything else changes nothing and returns false.
+    pub fn set_color(&mut self, block: usize, item: usize, text: &str) -> bool {
+        let color = match text.trim() {
+            "" => None,
+            hex => match Rgb::from_hex(hex) {
+                Some(rgb) => Some(rgb),
+                None => return false,
+            },
+        };
+        self.item(block, item).color = color;
+        true
+    }
+
     fn item(&mut self, block: usize, item: usize) -> &mut Item {
         &mut self.layout.blocks[block].items[item]
     }
@@ -418,5 +432,22 @@ mod tests {
         settings.step(Setting::Title { block: 3 }, true);
         settings.set_custom_title(3, "");
         assert_eq!(settings.layout.blocks[3].title, Title::Name);
+    }
+
+    #[test]
+    fn typed_hex_sets_a_color_empty_clears_it_and_anything_else_is_refused() {
+        let mut settings = Settings::default();
+        assert!(settings.set_color(1, 0, " #102030 "));
+        assert_eq!(
+            settings.layout.blocks[1].items[0].color,
+            Some(Rgb(0x10, 0x20, 0x30))
+        );
+        assert!(!settings.set_color(1, 0, "#1020"));
+        assert_eq!(
+            settings.layout.blocks[1].items[0].color,
+            Some(Rgb(0x10, 0x20, 0x30))
+        );
+        assert!(settings.set_color(1, 0, ""));
+        assert_eq!(settings.layout.blocks[1].items[0].color, None);
     }
 }
