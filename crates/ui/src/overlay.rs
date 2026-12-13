@@ -257,13 +257,10 @@ fn add_graph(
     match graph {
         Graph::None => {}
         Graph::UsageLine => {
-            open.bar
-                .get_or_insert_with(|| bar(reading, accent, theme, |rgb| rgb));
+            open.bar.get_or_insert_with(|| bar(reading, accent, theme));
         }
         Graph::UsageFill => {
-            let shaded = |rgb| shade(rgb, theme.background);
-            open.fill
-                .get_or_insert_with(|| bar(reading, accent, theme, shaded));
+            open.fill.get_or_insert_with(|| bar(reading, accent, theme));
         }
         Graph::Bars | Graph::Line => {
             lines.extend(row.take().map(Line::Row));
@@ -279,21 +276,6 @@ fn graph_style(graph: Graph) -> GraphStyle {
     } else {
         GraphStyle::Bars
     }
-}
-
-/// Share of the value's color in a usage fill; the rest is the background,
-/// so the row's text stays readable over the fill.
-const FILL_SHARE: f32 = 0.4;
-
-fn shade(rgb: Rgb, background: Rgb) -> Rgb {
-    let mix = |value: u8, under: u8| {
-        (f32::from(value) * FILL_SHARE + f32::from(under) * (1.0 - FILL_SHARE)).round() as u8
-    };
-    Rgb(
-        mix(rgb.0, background.0),
-        mix(rgb.1, background.1),
-        mix(rgb.2, background.2),
-    )
 }
 
 fn fits(row: &Row, slots: &Slots) -> bool {
@@ -404,15 +386,9 @@ fn slots(reading: &Reading) -> Slots {
     }
 }
 
-/// The colored segments of the line under a row or of its fill, each color
-/// passed through `tint`. For a GPU's memory, the
-/// game's share first, then other processes, as in `infos.png`.
-fn bar(
-    reading: &Reading,
-    accent: Rgb,
-    theme: &Theme,
-    tint: impl Fn(Rgb) -> Rgb,
-) -> Vec<(f32, Color)> {
+/// The colored segments of the line under a row or of its fill. For a GPU's
+/// memory, the game's share first, then other processes, as in `infos.png`.
+fn bar(reading: &Reading, accent: Rgb, theme: &Theme) -> Vec<(f32, Color)> {
     let segments: Vec<(Option<f32>, Rgb)> = match reading.value {
         Some(Value::Ratio {
             used,
@@ -432,7 +408,7 @@ fn bar(
     };
     segments
         .into_iter()
-        .filter_map(|(fraction, rgb)| Some((fraction?, color(tint(rgb)))))
+        .filter_map(|(fraction, rgb)| Some((fraction?, color(rgb))))
         .collect()
 }
 
@@ -725,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_usage_fill_is_a_shaded_bar_behind_its_row_instead_of_the_line() {
+    fn a_usage_fill_is_a_bar_behind_its_row_instead_of_the_line() {
         let theme = Theme::default();
         let mut layout = Layout::default();
         layout.blocks[1].items[0].graph = Graph::UsageFill;
@@ -738,9 +714,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let shaded = color(shade(theme.cpu, theme.background));
-        assert_eq!(fills, [(Rect::new(0, 6, WIDTH, 1), &vec![(0.37, shaded)])]);
-        assert_ne!(shaded, color(theme.cpu));
+        let cpu = color(theme.cpu);
+        assert_eq!(fills, [(Rect::new(0, 6, WIDTH, 1), &vec![(0.37, cpu)])]);
         assert_eq!(lines(&screen)[0], &vec![(0.98, color(theme.gpu))]);
     }
 
