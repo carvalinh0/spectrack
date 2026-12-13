@@ -95,6 +95,17 @@ impl Snapshot {
             .map_or(Support::Unsupported, |r| r.support)
     }
 
+    /// Each component with a reading, once, in the order first read.
+    pub fn components(&self) -> Vec<Component> {
+        let mut components: Vec<Component> = Vec::new();
+        for reading in &self.readings {
+            if !components.contains(&reading.component) {
+                components.push(reading.component);
+            }
+        }
+        components
+    }
+
     pub fn name(&self, component: Component) -> Option<&str> {
         self.names
             .iter()
@@ -138,5 +149,22 @@ mod tests {
         assert_eq!(snapshot.support(cpu, Metric::Usage), Support::Unsupported);
         assert_eq!(snapshot.name(GPU), Some("GeForce RTX 4070 SUPER"));
         assert_eq!(snapshot.name(cpu), None);
+    }
+
+    #[test]
+    fn components_are_listed_once_in_reading_order() {
+        let second = Component {
+            kind: Kind::Gpu,
+            index: 1,
+        };
+        let on = |component| Reading {
+            component,
+            ..reading(Metric::Usage, Support::Yes)
+        };
+        let snapshot = Snapshot {
+            names: Vec::new(),
+            readings: vec![on(GPU), on(second), on(GPU)],
+        };
+        assert_eq!(snapshot.components(), [GPU, second]);
     }
 }

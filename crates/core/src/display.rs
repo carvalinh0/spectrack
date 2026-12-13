@@ -132,6 +132,35 @@ pub struct Layout {
     pub blocks: Vec<Block>,
 }
 
+impl Layout {
+    /// Gives each detected component without a block one with the default
+    /// items of its kind, after the last block of that kind, so several of
+    /// the same kind are shown apart (task.md, "Nomes").
+    pub fn add_detected(&mut self, components: &[Component]) {
+        for &component in components {
+            if self.blocks.iter().any(|b| b.component == component) {
+                continue;
+            }
+            let mut defaults = Layout::default().blocks.into_iter();
+            let Some(template) = defaults.find(|b| b.component.kind == component.kind) else {
+                continue;
+            };
+            let at = self
+                .blocks
+                .iter()
+                .rposition(|b| b.component.kind == component.kind)
+                .map_or(self.blocks.len(), |last| last + 1);
+            self.blocks.insert(
+                at,
+                Block {
+                    component,
+                    ..template
+                },
+            );
+        }
+    }
+}
+
 impl Default for Layout {
     /// The overlay of `infos.png`, with VRAM in the GPU's block.
     fn default() -> Self {
@@ -199,6 +228,39 @@ mod tests {
             .map(|i| i.metric)
             .collect();
         assert_eq!(hidden, [Metric::ThreadUsage]);
+    }
+
+    #[test]
+    fn a_second_gpu_gets_its_own_default_block_after_the_first() {
+        let mut layout = Layout::default();
+        layout.blocks[2].items[0].shown = false;
+        let second = Component {
+            kind: Kind::Gpu,
+            index: 1,
+        };
+        layout.add_detected(&[Component::first(Kind::Gpu), second, second]);
+        let components: Vec<Component> = layout.blocks.iter().map(|b| b.component).collect();
+        let first = Component::first;
+        assert_eq!(
+            components,
+            [
+                first(Kind::Frames),
+                first(Kind::Cpu),
+                first(Kind::Gpu),
+                second,
+                first(Kind::Memory)
+            ]
+        );
+        // The new block starts from the defaults, not from the edited first GPU.
+        assert_eq!(layout.blocks[3].items, Layout::default().blocks[2].items);
+    }
+
+    #[test]
+    fn a_detected_component_with_no_block_of_its_kind_goes_last() {
+        let mut layout = Layout::default();
+        layout.blocks.retain(|b| b.component.kind != Kind::Cpu);
+        layout.add_detected(&[Component::first(Kind::Cpu)]);
+        assert_eq!(layout.blocks.last().unwrap().component.kind, Kind::Cpu);
     }
 
     #[test]
