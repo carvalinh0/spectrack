@@ -27,6 +27,9 @@ const ROWS_TOP: u16 = 2;
 /// headers and twelve metrics) fits whole; longer lists scroll. The menu
 /// keeps this size everywhere.
 const MAX_ROWS: u16 = 16;
+/// Rows one notch of the wheel scrolls: Windows' default for
+/// "lines to scroll at a time".
+const WHEEL_ROWS: usize = 3;
 const DESCRIPTION_Y: u16 = ROWS_TOP + MAX_ROWS + 1;
 const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
 const HEIGHT: u16 = FOOTER_Y + 1;
@@ -121,6 +124,7 @@ enum Row {
 struct Page {
     target: Target,
     row: usize,
+    top: usize,
 }
 
 /// Keys and clicks the menu understands. A click is in cells of the menu.
@@ -146,6 +150,13 @@ pub enum Input {
         column: u16,
         row: u16,
     },
+    /// Wheel notches with the pointer at this cell; positive scrolls toward
+    /// the end of the list.
+    Wheel {
+        notches: i16,
+        column: u16,
+        row: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,12 +165,14 @@ pub enum Action {
     Close,
 }
 
-/// Which tab and row are selected, the page open over the list, the text
-/// being typed, and the settings from before the open choice.
+/// Which tab and row are selected, the first row shown, the page open over
+/// the list, the text being typed, and the settings from before the open
+/// choice.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Menu {
     tab: usize,
     row: usize,
+    top: usize,
     page: Option<Page>,
     editing: Option<String>,
     choosing: Option<Box<Settings>>,
@@ -170,9 +183,22 @@ impl Menu {
     /// stopping at the ends; Enter acts on the selected row and Esc goes back
     /// one level. A click selects a tab or a row, and a click on the selected
     /// row acts on it. The pointer selects the row under it, but not a tab,
-    /// and not while a choice is open or text is typed. Enter on a setting
-    /// opens it as a choice: see `choose`.
+    /// and not while a choice is open or text is typed; the wheel scrolls
+    /// the list under the same rule (user ruling, 2026-12-13). Enter on a
+    /// setting opens it as a choice: see `choose`.
     pub fn handle(
+        &mut self,
+        input: Input,
+        settings: &mut Settings,
+        snapshot: &Snapshot,
+        texts: &Texts,
+    ) -> Action {
+        let action = self.react(input, settings, snapshot, texts);
+        self.keep_selection_shown(&settings.layout);
+        action
+    }
+
+    fn react(
         &mut self,
         input: Input,
         settings: &mut Settings,
@@ -207,6 +233,7 @@ impl Menu {
                     *self.cursor() = index;
                 }
             }
+            Input::Wheel { notches, row, .. } => self.scroll(notches, row, &settings.layout),
             Input::Left | Input::Right | Input::Backspace | Input::Char(_) => {}
         }
         Action::Stay
@@ -288,7 +315,7 @@ impl Menu {
         texts: &Texts,
     ) {
         let layout = &settings.layout;
-        let top = self.top();
+        let top = self.first_shown();
         for (index, row) in rows.iter().enumerate().skip(top).take(MAX_ROWS.into()) {
             let y = ROWS_TOP + (index - top) as u16;
             let selected = index == self.position();
@@ -331,10 +358,9 @@ impl Menu {
         self.page.map_or(self.row, |page| page.row)
     }
 
-    /// The first row shown: a list longer than `MAX_ROWS` scrolls just far
-    /// enough to keep the selection on screen.
-    fn top(&self) -> usize {
-        self.position().saturating_sub(MAX_ROWS as usize - 1)
+    /// The first row shown of a list longer than `MAX_ROWS`.
+    fn first_shown(&self) -> usize {
+        self.page.map_or(self.top, |page| page.top)
     }
 
     fn cursor(&mut self) -> &mut usize {
@@ -342,6 +368,38 @@ impl Menu {
             Some(page) => &mut page.row,
             None => &mut self.row,
         }
+    }
+
+    fn first_shown_mut(&mut self) -> &mut usize {
+        match &mut self.page {
+            Some(page) => &mut page.top,
+            None => &mut self.top,
+        }
+    }
+
+    /// Scrolls just far enough to show the selection, and no further than
+    /// the list's end, so keys move the view only at its edges.
+    fn keep_selection_shown(&mut self, layout: &Layout) {
+        let shown = usize::from(MAX_ROWS);
+        let last_top = self.rows(layout).len().saturating_sub(shown);
+        let position = self.position();
+        let top = self
+            .first_shown()
+            .clamp((position + 1).saturating_sub(shown), position)
+            .min(last_top);
+        *self.first_shown_mut() = top;
+    }
+
+    /// The selection goes to the row now under the pointer, as a move of the
+    /// pointer would, or stays in view when the pointer is off the rows.
+    fn scroll(&mut self, notches: i16, pointer_row: u16, layout: &Layout) {
+        let shown = usize::from(MAX_ROWS);
+        let last_top = self.rows(layout).len().saturating_sub(shown);
+        let rows = isize::from(notches) * WHEEL_ROWS as isize;
+        let top = self.first_shown().saturating_add_signed(rows).min(last_top);
+        *self.first_shown_mut() = top;
+        let kept = self.position().clamp(top, top + shown - 1);
+        *self.cursor() = self.row_at(pointer_row, layout).unwrap_or(kept);
     }
 
     fn selected(&self, layout: &Layout) -> Row {
@@ -397,7 +455,7 @@ impl Menu {
 
     /// Where the selected row is drawn.
     fn selected_y(&self) -> u16 {
-        ROWS_TOP + (self.position() - self.top()) as u16
+        ROWS_TOP + (self.position() - self.first_shown()) as u16
     }
 
     fn activate(&mut self, settings: &mut Settings, snapshot: &Snapshot) {
@@ -407,7 +465,11 @@ impl Menu {
             row @ Row::Open(target) => {
                 let readable = support(row, layout, snapshot) == Support::Yes;
                 if readable && !page_rows(target, layout).is_empty() {
-                    self.page = Some(Page { target, row: 0 });
+                    self.page = Some(Page {
+                        target,
+                        row: 0,
+                        top: 0,
+                    });
                 }
             }
             Row::Edit(field) => self.editing = Some(field_text(field, layout)),
@@ -493,7 +555,7 @@ impl Menu {
     fn row_at(&self, row: u16, layout: &Layout) -> Option<usize> {
         row.checked_sub(ROWS_TOP)
             .filter(|shown| *shown < MAX_ROWS)
-            .map(|shown| self.top() + usize::from(shown))
+            .map(|shown| self.first_shown() + usize::from(shown))
             .filter(|index| *index < self.rows(layout).len())
     }
 
@@ -1310,6 +1372,74 @@ mod tests {
         };
         press(&mut menu, &mut settings, &[click]);
         assert_eq!(menu.row, count - MAX_ROWS as usize);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_list_and_selects_the_row_under_the_pointer() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let wheel = |notches, row| Input::Wheel {
+            notches,
+            column: 5,
+            row,
+        };
+        press(&mut menu, &mut settings, &[Input::Right]);
+        let unscrolled = labels(&screen_of(&menu, &settings, &readable()), MAX_ROWS);
+        press(&mut menu, &mut settings, &[wheel(1, ROWS_TOP + 1)]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, 1)[0], unscrolled[WHEEL_ROWS]);
+        assert_eq!(menu.row, WHEEL_ROWS + 1);
+
+        let count = Tab::Stats.rows(&settings.layout).len();
+        press(&mut menu, &mut settings, &[wheel(20, FOOTER_Y)]);
+        assert_eq!(menu.top, count - MAX_ROWS as usize);
+        assert_eq!(menu.row, count - MAX_ROWS as usize);
+        press(&mut menu, &mut settings, &[Input::Down]);
+        assert_eq!(menu.top, count - MAX_ROWS as usize);
+        let kept = menu.row;
+        press(&mut menu, &mut settings, &[wheel(-20, FOOTER_Y)]);
+        assert_eq!((menu.top, menu.row), (0, kept.min(MAX_ROWS as usize - 1)));
+    }
+
+    #[test]
+    fn going_up_from_the_bottom_keeps_the_view_until_the_top_edge() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let count = Tab::Stats.rows(&settings.layout).len();
+        let mut inputs = vec![Input::Right];
+        inputs.extend(vec![Input::Down; count]);
+        press(&mut menu, &mut settings, &inputs);
+        let bottom = labels(&screen_of(&menu, &settings, &readable()), MAX_ROWS);
+        press(
+            &mut menu,
+            &mut settings,
+            &vec![Input::Up; MAX_ROWS as usize - 1],
+        );
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, MAX_ROWS), bottom);
+        press(&mut menu, &mut settings, &[Input::Up]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, 2)[1], bottom[0]);
+    }
+
+    #[test]
+    fn the_wheel_leaves_an_open_choice_or_typing_where_it_is() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let wheel = Input::Wheel {
+            notches: 1,
+            column: 5,
+            row: ROWS_TOP,
+        };
+        press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
+        let before = menu.clone();
+        press(&mut menu, &mut settings, &[wheel]);
+        assert_eq!(menu, before);
+
+        let mut inputs = vec![Input::Escape, Input::Right];
+        inputs.extend(vec![Input::Down; 40]);
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        let before = menu.clone();
+        press(&mut menu, &mut settings, &[wheel]);
+        assert_eq!(menu, before);
     }
 
     #[test]
