@@ -2,7 +2,7 @@
 //! fixed list of choices, so the menu needs only "next" and a bad value
 //! cannot be entered.
 
-use crate::display::{self, COLORS, Item, Layout, TITLES, Title};
+use crate::display::{self, Block, COLORS, Item, Layout, TITLES, Title};
 use crate::frames::Lows;
 use crate::i18n::Language;
 use crate::theme::{Rgb, Theme};
@@ -191,6 +191,37 @@ impl Settings {
         true
     }
 
+    /// A new, empty category at the end; an empty name makes none. Returns
+    /// where it is.
+    pub fn add_category(&mut self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        self.layout.blocks.push(Block {
+            component: None,
+            title: Title::Custom,
+            custom_title: name.to_string(),
+            items: Vec::new(),
+        });
+        Some(self.layout.blocks.len() - 1)
+    }
+
+    /// Adds a copy: where the item came from keeps its own.
+    pub fn add_item(&mut self, block: usize, item: Item) {
+        self.layout.blocks[block].items.push(item);
+    }
+
+    /// Any block may go, the default ones too; `Layout::addable` still
+    /// offers their metrics.
+    pub fn delete_block(&mut self, block: usize) {
+        self.layout.blocks.remove(block);
+    }
+
+    pub fn delete_item(&mut self, block: usize, item: usize) {
+        self.layout.blocks[block].items.remove(item);
+    }
+
     fn item(&mut self, block: usize, item: usize) -> &mut Item {
         &mut self.layout.blocks[block].items[item]
     }
@@ -231,7 +262,7 @@ fn step<T: Copy + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
 mod tests {
     use super::*;
     use crate::display::{Graph, Size};
-    use crate::reading::{Kind, Metric};
+    use crate::reading::{Component, Kind, Metric};
     use crate::theme::Theme;
 
     #[test]
@@ -383,7 +414,11 @@ mod tests {
     fn blocks_and_items_move_one_step_and_stop_at_the_ends() {
         let mut settings = Settings::default();
         let kinds = |s: &Settings| -> Vec<Kind> {
-            s.layout.blocks.iter().map(|b| b.component.kind).collect()
+            s.layout
+                .blocks
+                .iter()
+                .map(|b| b.component.unwrap().kind)
+                .collect()
         };
         assert_eq!(settings.move_block(1, false), 2);
         assert_eq!(
@@ -449,5 +484,32 @@ mod tests {
         );
         assert!(settings.set_color(1, 0, ""));
         assert_eq!(settings.layout.blocks[1].items[0].color, None);
+    }
+
+    #[test]
+    fn categories_are_made_filled_and_deleted_and_so_is_any_block() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.add_category("  "), None);
+        assert_eq!(settings.add_category(" Temps "), Some(6));
+        let category = &settings.layout.blocks[6];
+        assert_eq!((category.component, category.title), (None, Title::Custom));
+        assert_eq!(category.custom_title, "Temps");
+
+        let gpu_temperature = settings.layout.blocks[2].items[1].clone();
+        settings.add_item(6, gpu_temperature.clone());
+        assert_eq!(
+            settings.layout.blocks[6].items,
+            std::slice::from_ref(&gpu_temperature)
+        );
+        assert_eq!(settings.layout.blocks[2].items[1], gpu_temperature);
+
+        settings.delete_item(2, 1);
+        assert_eq!(settings.layout.blocks[2].items.len(), 2);
+        settings.delete_block(0);
+        assert_eq!(settings.layout.blocks.len(), 6);
+        assert_eq!(
+            settings.layout.blocks[0].component,
+            Some(Component::first(Kind::Cpu))
+        );
     }
 }
