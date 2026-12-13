@@ -2,18 +2,20 @@
 //! → `core` → `ui` grid → `render` → overlay window.
 //!
 //! Frames come from PresentMon, for the program whose window has the focus.
-//! The CPU, GPU and memory values are still fixed samples until their
-//! sensors land (steps 4b to 4e). F10 opens the settings menu. Until the
+//! NVIDIA GPUs come from NVML and Windows' GPU counters, read on their own
+//! thread. The CPU and memory values are still fixed samples until their
+//! sensors land (steps 4c to 4e). F10 opens the settings menu. Until the
 //! tray icon (step 5), closing the console ends the program.
 
 use spectrack_core::capture::{Capture, ProcessSummary};
 use spectrack_core::frames::Lows;
+use spectrack_core::gpu::{self, GpuInput};
 use spectrack_core::i18n::{Language, Texts};
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
 use spectrack_core::theme::Theme;
-use spectrack_platform::{App, Event, Frame, FramesStatus, Image, Key, PresentMon};
+use spectrack_platform::{App, Event, Frame, FramesStatus, GpuReader, Image, Key, PresentMon};
 use spectrack_render::{Fonts, Opacity};
 use spectrack_ui::{Action, Input, Menu, Screen};
 
@@ -36,8 +38,9 @@ fn main() -> std::io::Result<()> {
     }
     let mut frames = Frames::start();
     frames.update();
+    let gpus = GpuReader::start();
     let mut settings = Settings::default();
-    let snapshot = snapshot(&frames, settings.lows);
+    let snapshot = snapshot(&frames, &gpus, settings.lows);
     settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
         settings,
@@ -45,6 +48,7 @@ fn main() -> std::io::Result<()> {
         theme: Theme::default(),
         fonts: Fonts::embedded(),
         frames,
+        gpus,
         snapshot,
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
@@ -58,6 +62,7 @@ struct Spectrack {
     theme: Theme,
     fonts: Fonts,
     frames: Frames,
+    gpus: GpuReader,
     /// Rebuilt each frame from `frames`, so the lows follow the setting.
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
@@ -66,7 +71,7 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
-        self.snapshot = snapshot(&self.frames, self.settings.lows);
+        self.snapshot = snapshot(&self.frames, &self.gpus, self.settings.lows);
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -101,6 +106,7 @@ impl App for Spectrack {
         let input = match event {
             Event::Tick => {
                 self.frames.update();
+                self.gpus.update();
                 return true;
             }
             Event::MenuKey => {
@@ -288,9 +294,9 @@ fn frame_readings(
     ]
 }
 
-/// Frames of the program in focus, and fixed samples for the sensors that
-/// are not read yet.
-fn snapshot(frames: &Frames, lows: Lows) -> Snapshot {
+/// Frames of the program in focus, the GPUs, and fixed samples for the
+/// sensors that are not read yet.
+fn snapshot(frames: &Frames, gpus: &GpuReader, lows: Lows) -> Snapshot {
     let summary = frames.summary(lows);
     let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
         component: Component::first(kind),
@@ -325,9 +331,10 @@ fn snapshot(frames: &Frames, lows: Lows) -> Snapshot {
                 5.0, 2.0,
             ])),
         ),
-        number(Kind::Gpu, Metric::Usage, Some(98.0)),
-        number(Kind::Gpu, Metric::Temperature, Some(71.0)),
-        memory(Kind::Gpu, 8.1, 12.0, Some(6.8)),
+    ]);
+    let (gpu_readings, gpu_names) = gpu_readings(gpus, frames.process_id);
+    readings.extend(gpu_readings);
+    readings.extend([
         memory(Kind::Memory, 14.2, 31.9, None),
         text(Kind::Program, Metric::Executable, program),
         text(
@@ -341,10 +348,31 @@ fn snapshot(frames: &Frames, lows: Lows) -> Snapshot {
             Some(env!("CARGO_PKG_VERSION")),
         ),
     ]);
-    let mut names = vec![
-        (Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into()),
-        (Component::first(Kind::Gpu), "GeForce RTX 4070 SUPER".into()),
-    ];
+    let mut names = vec![(Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into())];
+    names.extend(gpu_names);
     names.extend(program.map(|name| (Component::first(Kind::Program), name.to_string())));
     Snapshot { names, readings }
+}
+
+/// Every metric of each GPU NVML found, in NVML's order; `game` is the
+/// program in focus, for its share of the GPU.
+fn gpu_readings(gpus: &GpuReader, game: Option<u32>) -> (Vec<Reading>, Vec<(Component, String)>) {
+    let report = gpus.report();
+    let mut readings = Vec::new();
+    let mut names = Vec::new();
+    for (index, device) in report.devices.iter().enumerate() {
+        let component = Component {
+            kind: Kind::Gpu,
+            index: index as u8,
+        };
+        let input = GpuInput {
+            sample: &device.sample,
+            counters: report.counters.as_ref(),
+            luid: device.luid.as_deref(),
+            game,
+        };
+        readings.extend(gpu::readings(component, &input));
+        names.push((component, gpu::display_name(&device.sample.name)));
+    }
+    (readings, names)
 }
