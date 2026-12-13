@@ -53,18 +53,17 @@ impl Tab {
                 Row::Setting(Setting::GraphOpacity),
                 Row::Setting(Setting::Lows),
             ],
-            // A category ends with its [ + ], and the list with the [ + ]
-            // that makes a category (2026-12-13).
+            // Every block ends with its [ + ], and the list with the [ + ] that
+            // makes a category (2026-12-13).
             Tab::Stats => layout
                 .blocks
                 .iter()
                 .enumerate()
                 .flat_map(|(block, b)| {
                     let items = (0..b.items.len()).map(move |item| Target::Item(block, item));
-                    let add = b.component.is_none().then_some(Target::Add(block));
                     std::iter::once(Target::Block(block))
                         .chain(items)
-                        .chain(add)
+                        .chain([Target::Add(block)])
                         .map(Row::Open)
                 })
                 .chain([Row::Edit(Field::NewCategory)])
@@ -85,14 +84,14 @@ impl Tab {
 enum Target {
     Block(usize),
     Item(usize, usize),
-    /// The [ + ] of a category: the metrics it can add.
+    /// The [ + ] of a block: the metrics it can add.
     Add(usize),
 }
 
 /// What Enter does at once on a row of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
-    /// Adds the metric at this index of `Layout::addable` to the category.
+    /// Adds the metric at this index of `Layout::addable` to the block.
     Add(usize, usize),
     DeleteBlock(usize),
     DeleteItem(usize, usize),
@@ -1028,7 +1027,7 @@ mod tests {
             .collect()
     }
 
-    const CPU_USAGE_ROW: usize = 7;
+    const CPU_USAGE_ROW: usize = 8;
 
     #[test]
     fn rows_and_tabs_stop_at_the_ends() {
@@ -1128,7 +1127,7 @@ mod tests {
         press(
             &mut menu,
             &mut settings,
-            &[Input::Right, hover(ROWS_TOP + 7)],
+            &[Input::Right, hover(ROWS_TOP + CPU_USAGE_ROW as u16)],
         );
         assert_eq!((menu.tab, menu.row), (1, CPU_USAGE_ROW));
         let general_tab = tab_spans(&texts())[0].start;
@@ -1169,7 +1168,7 @@ mod tests {
         assert_eq!((menu.row, settings.update_interval_ms), (1, 500));
 
         let mut inputs = vec![Input::Right];
-        inputs.extend([Input::Down; 10]);
+        inputs.extend([Input::Down; 12]);
         inputs.extend([Input::Enter, Input::Down, Input::Enter, hover(ROWS_TOP)]);
         press(&mut menu, &mut settings, &inputs);
         assert_eq!(
@@ -1265,20 +1264,20 @@ mod tests {
                 "  Frame time and graph",
                 "  1% low",
                 "  0.1% low",
+                "  [ + ]",
                 "CPU",
                 "  CPU usage",
                 "  CPU temperature",
                 "  CPU usage per thread",
+                "  [ + ]",
                 "GPU",
                 "  GPU usage",
                 "  GPU temperature",
                 "  VRAM in use",
-                "RAM",
-                "  RAM in use",
             ]
         );
-        assert!(row(&screen, 1).ends_with("1/23"));
-        assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
+        assert!(row(&screen, 1).ends_with("1/29"));
+        assert!(row(&screen, ROWS_TOP + 7).ends_with("CPU"));
         assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
     }
 
@@ -1291,16 +1290,17 @@ mod tests {
         };
         settings.layout.add_detected(&[second]);
         let count = Tab::Stats.rows(&settings.layout).len();
-        assert_eq!(count, 27);
+        assert_eq!(count, 34);
         press(&mut menu, &mut settings, &[Input::Right]);
         press(&mut menu, &mut settings, &vec![Input::Down; count]);
         let screen = screen_of(&menu, &settings, &readable());
         let shown = labels(&screen, MAX_ROWS);
-        assert_eq!(shown[3], "GPU2");
-        assert_eq!(shown[7], "RAM");
-        assert_eq!(shown[14], "  Spectrack version");
+        assert_eq!(shown[0], "  GPU usage");
+        assert_eq!(shown[4], "RAM");
+        assert_eq!(shown[7], "Program");
+        assert_eq!(shown[13], "  Spectrack version");
         assert_eq!(shown[15], "[ + ]");
-        assert!(row(&screen, 1).ends_with("27/27"));
+        assert!(row(&screen, 1).ends_with("34/34"));
         let bottom = ROWS_TOP + MAX_ROWS - 1;
         let selection = color(Theme::default().selection);
         assert_eq!(screen.buffer[(0, bottom)].bg, selection);
@@ -1344,9 +1344,9 @@ mod tests {
         let rest = [Kind::Memory, Kind::Program, Kind::Spectrack];
         assert_eq!(kinds[..3], [Kind::Frames, Kind::Gpu, Kind::Cpu]);
         assert_eq!(kinds[3..], rest);
-        assert_eq!(menu.row, 10);
+        assert_eq!(menu.row, 12);
         let screen = screen_of(&menu, &settings, &readable());
-        assert_eq!(labels(&screen, 11)[10], "CPU");
+        assert_eq!(labels(&screen, 13)[12], "CPU");
     }
 
     /// `(key, text)` of every locale line whose key passes `wanted`.
@@ -1525,7 +1525,7 @@ mod tests {
             (category.component, category.custom_title.as_str()),
             (None, "Temps")
         );
-        assert_eq!(menu.row, 22);
+        assert_eq!(menu.row, 28);
         press(&mut menu, &mut settings, &[Input::Down, Input::Down]);
         let screen = screen_of(&menu, &settings, &readable());
         assert_eq!(
@@ -1540,7 +1540,7 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         settings.add_category("Temps");
         let mut inputs = vec![Input::Right];
-        inputs.extend([Input::Down; 23]);
+        inputs.extend([Input::Down; 29]);
         inputs.push(Input::Enter);
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
@@ -1560,10 +1560,32 @@ mod tests {
             (Metric::Temperature, true)
         );
         assert_eq!(settings.layout.blocks[1].items.len(), 3);
-        assert_eq!((menu.page, menu.row), (None, 23));
+        assert_eq!((menu.page, menu.row), (None, 29));
 
         press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
         assert_eq!(menu.rows(&settings.layout).len(), 15);
+    }
+
+    #[test]
+    fn a_default_block_has_a_plus_too() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; 11]);
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 1).starts_with(" CPU / [ + ]"));
+        assert_eq!(labels(&screen, 7)[5..], ["GPU usage", "GPU temperature"]);
+
+        press(
+            &mut menu,
+            &mut settings,
+            &[[Input::Down; 6].as_slice(), &[Input::Enter]].concat(),
+        );
+        let cpu = &settings.layout.blocks[1].items;
+        let added = (cpu[3].component.kind, cpu[3].metric);
+        assert_eq!(added, (Kind::Gpu, Metric::Temperature));
+        assert_eq!(settings.layout.blocks[2].items.len(), 3);
     }
 
     #[test]
@@ -1592,14 +1614,14 @@ mod tests {
     fn a_typed_block_title_is_chosen() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let mut inputs = vec![Input::Right];
-        inputs.extend([Input::Down; 10]);
+        inputs.extend([Input::Down; 12]);
         inputs.extend([Input::Enter, Input::Down, Input::Enter]);
         inputs.extend(typed("GPU1"));
         inputs.extend([Input::Enter, Input::Escape]);
         press(&mut menu, &mut settings, &inputs);
         assert_eq!(settings.layout.blocks[2].title, Title::Custom);
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 10).ends_with("GPU1"));
+        assert!(row(&screen, ROWS_TOP + 12).ends_with("GPU1"));
     }
 
     #[test]
@@ -1624,7 +1646,7 @@ mod tests {
         assert!(cpu_temperature.ends_with("needs administrator and the PawnIO driver"));
         let value_color = screen.buffer[(VALUE_X, ROWS_TOP + CPU_USAGE_ROW as u16 + 1)].fg;
         assert_eq!(value_color, color(Theme::default().text));
-        assert!(row(&screen, ROWS_TOP + 12).ends_with("not supported"));
+        assert!(row(&screen, ROWS_TOP + 14).ends_with("not supported"));
         assert!(row(&screen, DESCRIPTION_Y).contains("PawnIO"));
     }
 

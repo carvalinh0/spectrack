@@ -198,6 +198,41 @@ fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts)
     let Some(component) = block.component else {
         return category_lines(block, snapshot, theme, texts);
     };
+    // A metric added from another component keeps that component's label.
+    block
+        .items
+        .chunk_by(|a, b| a.component == b.component)
+        .flat_map(|run| {
+            let part = match run[0].component == component {
+                true => Block {
+                    items: run.to_vec(),
+                    ..block.clone()
+                },
+                false => short_block(run),
+            };
+            component_lines(&part, run[0].component, snapshot, theme, texts)
+        })
+        .collect()
+}
+
+/// Items of one component as a block titled with its short name.
+fn short_block(run: &[Item]) -> Block {
+    Block {
+        component: Some(run[0].component),
+        title: Title::Short,
+        custom_title: String::new(),
+        items: run.to_vec(),
+    }
+}
+
+/// The rows of items that all read `component`.
+fn component_lines(
+    block: &Block,
+    component: Component,
+    snapshot: &Snapshot,
+    theme: &Theme,
+    texts: &Texts,
+) -> Vec<Line> {
     let shown: Vec<(&Item, &Reading)> = block
         .items
         .iter()
@@ -245,13 +280,7 @@ fn category_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Tex
         .items
         .chunk_by(|a, b| a.component == b.component)
         .flat_map(|run| {
-            let part = Block {
-                component: Some(run[0].component),
-                title: Title::Short,
-                custom_title: String::new(),
-                items: run.to_vec(),
-            };
-            block_lines(&part, snapshot, theme, texts)
+            component_lines(&short_block(run), run[0].component, snapshot, theme, texts)
         })
         .collect();
     if !lines.is_empty() && !block.custom_title.is_empty() {
@@ -697,6 +726,22 @@ mod tests {
         );
         assert_eq!(row(&screen, 2), format!("GPU{}71 °C", " ".repeat(12)));
         assert_eq!(row(&screen, 3), "");
+    }
+
+    #[test]
+    fn a_metric_added_to_another_component_s_block_keeps_its_own_label() {
+        let mut layout = Layout::default();
+        let gpu_temperature = layout.blocks[2].items[1].clone();
+        layout.blocks[1].items.push(gpu_temperature);
+        layout.blocks.truncate(2);
+        layout.blocks.remove(0);
+        let screen = screen_of(&sample(), &layout);
+        assert_eq!(
+            row(&screen, 0),
+            format!("CPU{}37%{}62 °C", " ".repeat(14), " ".repeat(5))
+        );
+        assert_eq!(row(&screen, 1), format!("GPU{}71 °C", " ".repeat(12)));
+        assert_eq!(row(&screen, 2), "");
     }
 
     fn text_of_size(screen: &Screen, wanted: TextSize) -> Option<&str> {
