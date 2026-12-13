@@ -1,10 +1,8 @@
 //! Turns the cell grid into an RGBA image, plus the pixel primitives widgets
-//! reserve space for. Runs only in the app: the overlay window shows the image
-//! and the DLL receives it through `ipc`, so both modes look the same.
+//! reserve space for. The overlay window shows the image.
 //!
 //! Drawing happens on the CPU into an RGBA buffer: the overlay is a few
-//! hundred pixels wide, and one code path keeps both modes identical and
-//! testable without a GPU.
+//! hundred pixels wide, and the CPU path is testable without a GPU.
 
 mod font;
 

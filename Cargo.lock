@@ -306,14 +306,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spectrack-hook"
-version = "0.0.0"
-
-[[package]]
-name = "spectrack-ipc"
-version = "0.0.0"
-
-[[package]]
 name = "spectrack-platform"
 version = "0.0.0"
 dependencies = [
@@ -326,10 +318,6 @@ version = "0.0.0"
 dependencies = [
  "ratatui-core",
 ]
-
-[[package]]
-name = "spectrack-testbed"
-version = "0.0.0"
 
 [[package]]
 name = "spectrack-ui"

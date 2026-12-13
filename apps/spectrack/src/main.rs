@@ -1,5 +1,5 @@
-//! The executable. Data flows: sensors and frame times (`platform`, `hook`)
-//! → `core` → `ui` grid → `render` → overlay window, or the DLL through `ipc`.
+//! The executable. Data flows: sensors and frame times (`platform`)
+//! → `core` → `ui` grid → `render` → overlay window.
 //!
 //! For now it shows the overlay with fixed data, the visual proof of step 2a.
 
