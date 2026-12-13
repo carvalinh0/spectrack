@@ -1,5 +1,5 @@
-//! Appearance only. Defaults are sampled from `infos.png` at the repository
-//! root, the approved reference for the overlay.
+//! Appearance only. Defaults are sampled from `infos.png` (overlay) and
+//! `configurações.png` (menu) at the repository root, the approved references.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -20,6 +20,11 @@ pub struct Theme {
     pub ram: Rgb,
     pub vram_game: Rgb,
     pub vram_other: Rgb,
+    pub menu_header: Rgb,
+    pub selection: Rgb,
+    pub separator: Rgb,
+    /// The menu line that says when a change takes effect.
+    pub note: Rgb,
 }
 
 impl Default for Theme {
@@ -38,6 +43,10 @@ impl Default for Theme {
             ram: Rgb(0xCE, 0xA2, 0xFF),
             vram_game: Rgb(0x7D, 0xBC, 0xFF),
             vram_other: Rgb(0xF3, 0xE7, 0x9C),
+            menu_header: Rgb(0x27, 0x32, 0x40),
+            selection: Rgb(0x23, 0x42, 0x6E),
+            separator: Rgb(0x28, 0x36, 0x3B),
+            note: Rgb(0xC5, 0xEA, 0xD4),
         }
     }
 }

@@ -2,8 +2,10 @@
 //! Lays out what `spectrack-core` computes; never computes metrics itself.
 #![forbid(unsafe_code)]
 
+mod menu;
 mod overlay;
 
+pub use menu::{Action, Input, Menu};
 pub use overlay::overlay;
 use ratatui_core::buffer::Buffer;
 use spectrack_render::Primitive;
