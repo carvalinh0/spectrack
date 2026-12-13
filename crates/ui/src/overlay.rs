@@ -395,8 +395,18 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
 
 /// The block's name on screen; a missing detected name falls back to the
 /// short one.
+/// With several components of a kind, the short name is numbered from 1,
+/// "GPU1" and "GPU2", so each block says which one it is.
 pub(crate) fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String {
-    let short = || short_name(block.component, texts).to_string();
+    let component = block.component;
+    let several = snapshot
+        .components()
+        .iter()
+        .any(|other| other.kind == component.kind && *other != component);
+    let short = || match short_name(component, texts) {
+        name if several => format!("{name}{}", u16::from(component.index) + 1),
+        name => name.to_string(),
+    };
     match &block.title {
         Title::Short => short(),
         Title::Name => snapshot
@@ -891,6 +901,34 @@ mod tests {
         assert_eq!(fills[0], (Rect::new(1, 7, 9, 1), vec![(0.37, cpu)]));
         assert_eq!(fills[4], (Rect::new(11, 8, 9, 1), vec![(1.0, cpu)]));
         assert_eq!(fills[10], (Rect::new(11, 10, 9, 1), vec![(0.07, cpu)]));
+    }
+
+    #[test]
+    fn several_gpus_are_numbered_blocks_with_their_own_names() {
+        assert!(row(&screen(&sample()), 7).starts_with("GPU "));
+        let mut snapshot = sample();
+        let second = Component {
+            kind: Kind::Gpu,
+            index: 1,
+        };
+        for (metric, value) in [(Metric::Usage, 12.0), (Metric::Temperature, 45.0)] {
+            let reading = Reading {
+                component: second,
+                ..number(Kind::Gpu, metric, value)
+            };
+            snapshot.readings.push(reading);
+        }
+        snapshot.names.push((second, "Radeon RX 7600".into()));
+        let mut layout = Layout::default();
+        layout.add_detected(&snapshot.components());
+        let screen = screen_of(&snapshot, &layout);
+        assert!(row(&screen, 7).starts_with("GPU1 "));
+        assert!(row(&screen, 9).starts_with("GPU2 "));
+        assert!(row(&screen, 10).starts_with("RAM"));
+        layout.blocks[3].title = Title::Name;
+        let named = screen_of(&snapshot, &layout);
+        assert_eq!(row(&named, 9), "Radeon RX 7600");
+        assert!(row(&named, 7).starts_with("GPU1 "));
     }
 
     #[test]

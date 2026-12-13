@@ -28,13 +28,17 @@ const MENU_KEY_NAME: &str = "F10";
 const MENU_ALPHA: u8 = 255;
 
 fn main() -> std::io::Result<()> {
+    let frames = sample_frames();
+    let mut settings = Settings::default();
+    let snapshot = sample_snapshot(&frames, settings.lows);
+    settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
-        settings: Settings::default(),
+        settings,
         menu: None,
         theme: Theme::default(),
         fonts: Fonts::embedded(),
-        frames: sample_frames(),
-        snapshot: Snapshot::default(),
+        frames,
+        snapshot,
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
     spectrack_platform::run(&mut app, MENU_KEY)
