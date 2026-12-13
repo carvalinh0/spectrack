@@ -3,6 +3,7 @@
 //! cannot be entered.
 
 use crate::display::{self, COLORS, Item, Layout, TITLES, Title};
+use crate::frames::Lows;
 use crate::i18n::Language;
 use crate::theme::{Rgb, Theme};
 
@@ -42,6 +43,9 @@ pub const WINDOW_OPACITIES: [Option<u8>; 12] = [
 /// fainter text cannot be read over a game.
 pub const CONTENT_OPACITIES: [u8; 9] = [100, 90, 80, 70, 60, 50, 40, 30, 20];
 
+/// Percentile first: it is the usual definition, and one hitch moves it less.
+pub const LOWS: [Lows; 2] = [Lows::Percentile, Lows::AverageOfWorst];
+
 /// `block` and `item` index `layout.blocks[block].items[item]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
@@ -49,6 +53,7 @@ pub enum Setting {
     UpdateInterval,
     WindowOpacity,
     ContentOpacity,
+    Lows,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
@@ -63,6 +68,7 @@ pub struct Settings {
     pub update_interval_ms: u32,
     pub window_opacity: Option<u8>,
     pub content_opacity: u8,
+    pub lows: Lows,
     pub layout: Layout,
 }
 
@@ -73,6 +79,7 @@ impl Default for Settings {
             update_interval_ms: UPDATE_INTERVALS_MS[0],
             window_opacity: WINDOW_OPACITIES[0],
             content_opacity: CONTENT_OPACITIES[0],
+            lows: LOWS[0],
             layout: Layout::default(),
         }
     }
@@ -104,6 +111,7 @@ impl Settings {
             Setting::ContentOpacity => {
                 self.content_opacity = next(&CONTENT_OPACITIES, self.content_opacity);
             }
+            Setting::Lows => self.lows = next(&LOWS, self.lows),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
             Setting::Graph { block, item } => {
                 let item = self.item(block, item);
@@ -213,6 +221,16 @@ mod tests {
         assert_eq!(settings.window_alpha(&theme), 0);
         settings.cycle(Setting::WindowOpacity);
         assert_eq!(settings.window_opacity, None);
+    }
+
+    #[test]
+    fn lows_start_as_percentiles_and_cycle_to_the_average() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.lows, Lows::Percentile);
+        settings.cycle(Setting::Lows);
+        assert_eq!(settings.lows, Lows::AverageOfWorst);
+        settings.cycle(Setting::Lows);
+        assert_eq!(settings.lows, Lows::Percentile);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! lows computed by `core` from sample frame times. F10 opens the settings
 //! menu. Until the tray icon (step 5), closing the console ends the program.
 
-use spectrack_core::frames::FrameWindow;
+use spectrack_core::frames::{FrameWindow, Lows};
 use spectrack_core::i18n::{Language, Texts};
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
@@ -33,7 +33,8 @@ fn main() -> std::io::Result<()> {
         menu: None,
         theme: Theme::default(),
         fonts: Fonts::embedded(),
-        snapshot: sample_snapshot(),
+        frames: sample_frames(),
+        snapshot: Snapshot::default(),
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
     spectrack_platform::run(&mut app, MENU_KEY)
@@ -45,6 +46,8 @@ struct Spectrack {
     menu: Option<Menu>,
     theme: Theme,
     fonts: Fonts,
+    frames: FrameWindow,
+    /// Rebuilt each frame from `frames`, so the lows follow the setting.
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
     system_language: Language,
@@ -52,6 +55,7 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
+        self.snapshot = sample_snapshot(&self.frames, self.settings.lows);
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -138,9 +142,9 @@ fn input_of(key: Key) -> Input {
     }
 }
 
-/// Plausible numbers for a 60 fps game: fixed sensors, and frame times with a
-/// hitch every 37 frames so the graph shows spikes as in `infos.png`.
-fn sample_snapshot() -> Snapshot {
+/// Frame times of a plausible 60 fps game, with a hitch every 37 frames so
+/// the graph shows spikes as in `infos.png`.
+fn sample_frames() -> FrameWindow {
     let mut frames = FrameWindow::default();
     for i in 0..SAMPLE_FRAMES {
         frames.push(if i % 37 == 36 {
@@ -149,7 +153,12 @@ fn sample_snapshot() -> Snapshot {
             15.2 + (i * 7 % 5) as f32 * 0.8
         });
     }
-    let summary = frames.summary();
+    frames
+}
+
+/// Fixed sensors, and FPS and lows from `frames`.
+fn sample_snapshot(frames: &FrameWindow, lows: Lows) -> Snapshot {
+    let summary = frames.summary(lows);
     let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
         component: Component::first(kind),
         metric,
