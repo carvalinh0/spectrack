@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned so local builds and CI run the same rustc and clippy lints.
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc"]

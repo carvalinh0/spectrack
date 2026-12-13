@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.clippy]
+# AGENTS.md caps complexity at 10; the threshold lives in clippy.toml.
+cognitive_complexity = "warn"
