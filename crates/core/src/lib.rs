@@ -2,3 +2,8 @@
 //! profiles. No I/O, threads, clock or platform types, so every result is
 //! deterministic and testable with plain data.
 #![forbid(unsafe_code)]
+
+pub mod format;
+pub mod i18n;
+pub mod stats;
+pub mod theme;
