@@ -2,6 +2,7 @@
 //! fixed list of choices, so the menu needs only "next" and a bad value
 //! cannot be entered.
 
+use crate::display::Layout;
 use crate::i18n::Language;
 
 /// `None` is automatic: the language of Windows, as `Language::from_locale_name`
@@ -22,31 +23,19 @@ pub const UPDATE_INTERVALS_MS: [u32; 3] = [1000, 500, 250];
 pub enum Setting {
     Language,
     UpdateInterval,
-    Graph,
-    Lows,
-    Cpu,
-    Gpu,
-    Ram,
-    Vram,
+    /// Shows or hides `layout.blocks[block].items[item]`.
+    Item {
+        block: usize,
+        item: usize,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// `None` follows the language of Windows.
     pub language: Option<Language>,
     pub update_interval_ms: u32,
-    pub sections: Sections,
-}
-
-/// Overlay sections the user can hide. FPS and frame time always show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sections {
-    pub graph: bool,
-    pub lows: bool,
-    pub cpu: bool,
-    pub gpu: bool,
-    pub ram: bool,
-    pub vram: bool,
+    pub layout: Layout,
 }
 
 impl Default for Settings {
@@ -54,14 +43,7 @@ impl Default for Settings {
         Self {
             language: LANGUAGES[0],
             update_interval_ms: UPDATE_INTERVALS_MS[0],
-            sections: Sections {
-                graph: true,
-                lows: true,
-                cpu: true,
-                gpu: true,
-                ram: true,
-                vram: true,
-            },
+            layout: Layout::default(),
         }
     }
 }
@@ -74,28 +56,9 @@ impl Settings {
             Setting::UpdateInterval => {
                 self.update_interval_ms = next(&UPDATE_INTERVALS_MS, self.update_interval_ms);
             }
-            Setting::Graph => self.sections.graph ^= true,
-            Setting::Lows => self.sections.lows ^= true,
-            Setting::Cpu => self.sections.cpu ^= true,
-            Setting::Gpu => self.sections.gpu ^= true,
-            Setting::Ram => self.sections.ram ^= true,
-            Setting::Vram => self.sections.vram ^= true,
-        }
-    }
-}
-
-impl Sections {
-    /// Whether the section a setting controls is shown; `None` for settings
-    /// that are not sections.
-    pub fn get(&self, setting: Setting) -> Option<bool> {
-        match setting {
-            Setting::Graph => Some(self.graph),
-            Setting::Lows => Some(self.lows),
-            Setting::Cpu => Some(self.cpu),
-            Setting::Gpu => Some(self.gpu),
-            Setting::Ram => Some(self.ram),
-            Setting::Vram => Some(self.vram),
-            Setting::Language | Setting::UpdateInterval => None,
+            Setting::Item { block, item } => {
+                self.layout.blocks[block].items[item].shown ^= true;
+            }
         }
     }
 }
@@ -142,12 +105,19 @@ mod tests {
     }
 
     #[test]
-    fn a_section_toggles_alone() {
+    fn an_item_toggles_alone() {
         let mut settings = Settings::default();
-        settings.cycle(Setting::Gpu);
-        assert_eq!(settings.sections.get(Setting::Gpu), Some(false));
-        assert_eq!(settings.sections.get(Setting::Cpu), Some(true));
-        settings.cycle(Setting::Gpu);
-        assert_eq!(settings.sections, Settings::default().sections);
+        let gpu_temperature = Setting::Item { block: 2, item: 1 };
+        settings.cycle(gpu_temperature);
+        let hidden: Vec<bool> = settings
+            .layout
+            .blocks
+            .iter()
+            .flat_map(|b| b.items.iter().map(|i| !i.shown))
+            .collect();
+        assert_eq!(hidden.iter().filter(|h| **h).count(), 1);
+        assert!(!settings.layout.blocks[2].items[1].shown);
+        settings.cycle(gpu_temperature);
+        assert_eq!(settings.layout, Settings::default().layout);
     }
 }

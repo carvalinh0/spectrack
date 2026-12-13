@@ -6,7 +6,9 @@ use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
+use spectrack_core::display::Layout;
 use spectrack_core::i18n::Texts;
+use spectrack_core::reading::{Kind, Metric};
 use spectrack_core::settings::{Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
@@ -15,8 +17,9 @@ use std::ops::Range;
 /// Fits the Portuguese footer, the longest line, with a margin.
 const WIDTH: u16 = 74;
 const ROWS_TOP: u16 = 2;
-/// Rows of the longest tab, so the menu keeps its size across tabs.
-const MAX_ROWS: u16 = 6;
+/// Rows of the longest tab, the items of `Layout::default`, so the menu keeps
+/// its size across tabs.
+const MAX_ROWS: u16 = 11;
 const DESCRIPTION_Y: u16 = ROWS_TOP + MAX_ROWS + 1;
 const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
 const HEIGHT: u16 = FOOTER_Y + 1;
@@ -33,17 +36,17 @@ enum Tab {
 const TABS: [Tab; 2] = [Tab::General, Tab::Stats];
 
 impl Tab {
-    fn settings(self) -> &'static [Setting] {
+    fn settings(self, layout: &Layout) -> Vec<Setting> {
         match self {
-            Tab::General => &[Setting::Language, Setting::UpdateInterval],
-            Tab::Stats => &[
-                Setting::Graph,
-                Setting::Lows,
-                Setting::Cpu,
-                Setting::Gpu,
-                Setting::Ram,
-                Setting::Vram,
-            ],
+            Tab::General => vec![Setting::Language, Setting::UpdateInterval],
+            Tab::Stats => layout
+                .blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(block, b)| {
+                    (0..b.items.len()).map(move |item| Setting::Item { block, item })
+                })
+                .collect(),
         }
     }
 
@@ -87,10 +90,10 @@ impl Menu {
     pub fn handle(&mut self, input: Input, settings: &mut Settings, texts: &Texts) -> Action {
         match input {
             Input::Up => self.row = self.row.saturating_sub(1),
-            Input::Down => self.row = (self.row + 1).min(self.rows().len() - 1),
+            Input::Down => self.row = (self.row + 1).min(self.rows(settings).len() - 1),
             Input::Left => self.select_tab(self.tab.saturating_sub(1)),
             Input::Right => self.select_tab((self.tab + 1).min(TABS.len() - 1)),
-            Input::Enter => settings.cycle(self.selected()),
+            Input::Enter => settings.cycle(self.selected(settings)),
             Input::Escape => return Action::Close,
             Input::Click { column, row } => self.click(column, row, settings, texts),
         }
@@ -128,7 +131,8 @@ impl Menu {
             texts.get(&format!("{}.subtitle", tab.key())),
             theme.text,
         );
-        let counter = format!("{}/{}", self.row + 1, self.rows().len());
+        let rows = self.rows(settings);
+        let counter = format!("{}/{}", self.row + 1, rows.len());
         put(
             &mut buffer,
             WIDTH - 1 - width(&counter),
@@ -137,7 +141,7 @@ impl Menu {
             theme.text,
         );
 
-        for (index, setting) in self.rows().iter().enumerate() {
+        for (index, setting) in rows.iter().enumerate() {
             let y = ROWS_TOP + index as u16;
             if index == self.row {
                 buffer.set_style(
@@ -149,7 +153,7 @@ impl Menu {
                 &mut buffer,
                 LABEL_X,
                 y,
-                texts.get(label_key(*setting)),
+                texts.get(&label_key(*setting, settings)),
                 theme.strong,
             );
             put(
@@ -161,7 +165,7 @@ impl Menu {
             );
         }
 
-        let description = texts.get(description_key(self.selected()));
+        let description = texts.get(description_key(self.selected(settings)));
         put(&mut buffer, 1, DESCRIPTION_Y, description, theme.strong);
         put(
             &mut buffer,
@@ -184,12 +188,12 @@ impl Menu {
         }
     }
 
-    fn rows(&self) -> &'static [Setting] {
-        TABS[self.tab].settings()
+    fn rows(&self, settings: &Settings) -> Vec<Setting> {
+        TABS[self.tab].settings(&settings.layout)
     }
 
-    fn selected(&self) -> Setting {
-        self.rows()[self.row]
+    fn selected(&self, settings: &Settings) -> Setting {
+        self.rows(settings)[self.row]
     }
 
     fn select_tab(&mut self, tab: usize) {
@@ -207,8 +211,8 @@ impl Menu {
             return;
         }
         let index = row.checked_sub(ROWS_TOP).map(usize::from);
-        match index.filter(|i| *i < self.rows().len()) {
-            Some(index) if index == self.row => settings.cycle(self.selected()),
+        match index.filter(|i| *i < self.rows(settings).len()) {
+            Some(index) if index == self.row => settings.cycle(self.selected(settings)),
             Some(index) => self.row = index,
             None => {}
         }
@@ -233,16 +237,42 @@ fn tab_spans(texts: &Texts) -> Vec<Range<u16>> {
         .collect()
 }
 
-fn label_key(setting: Setting) -> &'static str {
+/// An item's label names its component too, since a metric such as usage
+/// repeats in every block.
+fn label_key(setting: Setting, settings: &Settings) -> String {
     match setting {
-        Setting::Language => "setting.language",
-        Setting::UpdateInterval => "setting.update_interval",
-        Setting::Graph => "setting.graph",
-        Setting::Lows => "setting.lows",
-        Setting::Cpu => "setting.cpu",
-        Setting::Gpu => "setting.gpu",
-        Setting::Ram => "setting.ram",
-        Setting::Vram => "setting.vram",
+        Setting::Language => "setting.language".to_string(),
+        Setting::UpdateInterval => "setting.update_interval".to_string(),
+        Setting::Item { block, item } => {
+            let block = &settings.layout.blocks[block];
+            format!(
+                "item.{}.{}",
+                kind_key(block.component.kind),
+                metric_key(block.items[item].metric)
+            )
+        }
+    }
+}
+
+fn kind_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Frames => "frames",
+        Kind::Cpu => "cpu",
+        Kind::Gpu => "gpu",
+        Kind::Memory => "memory",
+    }
+}
+
+fn metric_key(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Fps => "fps",
+        Metric::FrameGeneration => "frame_generation",
+        Metric::FrameTime => "frame_time",
+        Metric::Low1 => "low_1",
+        Metric::Low01 => "low_01",
+        Metric::Usage => "usage",
+        Metric::Temperature => "temperature",
+        Metric::Memory => "memory",
     }
 }
 
@@ -265,8 +295,10 @@ fn value(setting: Setting, settings: &Settings, texts: &Texts) -> String {
             None => texts.get("value.auto"),
         },
         Setting::UpdateInterval => return format!("{} ms", settings.update_interval_ms),
-        section if settings.sections.get(section) == Some(true) => texts.get("value.on"),
-        _ => texts.get("value.off"),
+        Setting::Item { block, item } if settings.layout.blocks[block].items[item].shown => {
+            texts.get("value.on")
+        }
+        Setting::Item { .. } => texts.get("value.off"),
     };
     text.to_string()
 }
@@ -337,7 +369,8 @@ mod tests {
     fn a_click_selects_and_a_second_click_changes() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let stats_tab = tab_spans(&texts())[1].start;
-        let cpu_row = ROWS_TOP + 2;
+        let cpu_row = ROWS_TOP + 5;
+        let cpu_usage = |s: &Settings| s.layout.blocks[1].items[0].shown;
         press(
             &mut menu,
             &mut settings,
@@ -354,8 +387,8 @@ mod tests {
                 row: cpu_row,
             }],
         );
-        assert_eq!(menu, Menu { tab: 1, row: 2 });
-        assert!(settings.sections.cpu);
+        assert_eq!(menu, Menu { tab: 1, row: 5 });
+        assert!(cpu_usage(&settings));
         press(
             &mut menu,
             &mut settings,
@@ -364,16 +397,47 @@ mod tests {
                 row: cpu_row,
             }],
         );
-        assert!(!settings.sections.cpu);
+        assert!(!cpu_usage(&settings));
         press(
             &mut menu,
             &mut settings,
             &[Input::Click {
                 column: 5,
-                row: ROWS_TOP + 6,
+                row: ROWS_TOP + MAX_ROWS,
             }],
         );
-        assert_eq!(menu, Menu { tab: 1, row: 2 });
+        assert_eq!(menu, Menu { tab: 1, row: 5 });
+    }
+
+    #[test]
+    fn stats_rows_name_each_item_of_the_layout() {
+        let mut menu = Menu::default();
+        menu.handle(Input::Right, &mut Settings::default(), &texts());
+        let screen = menu.screen(&Settings::default(), &Theme::default(), &texts(), "F10");
+        let labels: Vec<String> = (0..MAX_ROWS)
+            .map(|y| {
+                row(&screen, ROWS_TOP + y)[LABEL_X.into()..VALUE_X.into()]
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "FPS",
+                "Frame generation FPS",
+                "Frame time and graph",
+                "1% low",
+                "0.1% low",
+                "CPU usage",
+                "CPU temperature",
+                "GPU usage",
+                "GPU temperature",
+                "VRAM in use",
+                "RAM in use",
+            ]
+        );
+        assert!(row(&screen, 1).ends_with("1/11"));
     }
 
     #[test]

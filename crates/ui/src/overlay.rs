@@ -1,15 +1,16 @@
 //! The in-game overlay, laid out after `infos.png`: a large FPS number, the
-//! frame-time graph, then one row per metric with a thin line under the
-//! usage rows.
+//! frame-time graph, then each component's block of rows, with a thin line
+//! under the rows shown as bars. What is shown, and how, comes from the
+//! `Layout`; a metric this machine cannot read is left out.
 
 use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
+use spectrack_core::display::{Block, Format, Item, Layout, Size, Title};
 use spectrack_core::format::{self, MISSING};
 use spectrack_core::i18n::Texts;
-use spectrack_core::settings::Sections;
-use spectrack_core::stats::Stats;
+use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::{LARGE_SCALE, Primitive, TextSize};
 
@@ -18,68 +19,29 @@ use spectrack_render::{LARGE_SCALE, Primitive, TextSize};
 const WIDTH: u16 = 30;
 /// Right edge of the middle column (fps of the lows, usage percent).
 const MIDDLE_END: u16 = 20;
+/// A longer title would run into the middle column, so it gets its own row.
+const LABEL_MAX: u16 = 12;
 const GRAPH_ROWS: u16 = 2;
 
 pub fn overlay(
-    stats: &Stats,
-    sections: &Sections,
+    snapshot: &Snapshot,
+    layout: &Layout,
     theme: &Theme,
     texts: &Texts,
     settings_key: &str,
 ) -> Screen {
-    let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, height(sections)));
-    let mut primitives = vec![header(&mut buffer, stats, theme, texts)];
-    let mut y = 2;
-    if sections.graph {
-        primitives.push(Primitive::Graph {
-            area: Rect::new(0, y, WIDTH, GRAPH_ROWS),
-            heights: graph_heights(&stats.frame_times_ms),
-            color: color(theme.graph),
-        });
-        y += GRAPH_ROWS;
-    }
-    if sections.lows {
-        let fps_unit = format!(" {}", texts.get("overlay.fps"));
-        let low_1 = texts.get("overlay.low_1");
-        low_row(&mut buffer, y, low_1, stats.low_1_fps, &fps_unit, theme);
-        let low_01 = texts.get("overlay.low_01");
-        low_row(
-            &mut buffer,
-            y + 1,
-            low_01,
-            stats.low_01_fps,
-            &fps_unit,
-            theme,
-        );
-        y += 2;
-    }
-    if sections.cpu {
-        let cpu = (stats.cpu_usage_pct, stats.cpu_temp_c);
-        let label = texts.get("overlay.cpu");
-        primitives.push(usage_row(&mut buffer, y, label, cpu, theme.cpu, theme));
-        y += 1;
-    }
-    if sections.gpu {
-        let gpu = (stats.gpu_usage_pct, stats.gpu_temp_c);
-        let label = texts.get("overlay.gpu");
-        primitives.push(usage_row(&mut buffer, y, label, gpu, theme.gpu, theme));
-        y += 1;
-    }
-    if sections.ram {
-        let ram = (stats.ram_used_gb, stats.ram_total_gb);
-        memory_row(&mut buffer, y, texts.get("overlay.ram"), ram, theme);
-        let fill = format::fraction(stats.ram_used_gb, stats.ram_total_gb);
-        let segments = fill
-            .map(|f| vec![(f, color(theme.ram))])
-            .unwrap_or_default();
-        primitives.push(line_under(y, segments, theme));
-        y += 1;
-    }
-    if sections.vram {
-        let vram = (stats.vram_used_gb, stats.vram_total_gb);
-        memory_row(&mut buffer, y, texts.get("overlay.vram"), vram, theme);
-        primitives.push(line_under(y, vram_segments(stats, theme), theme));
-        y += 1;
+    let lines: Vec<Line> = layout
+        .blocks
+        .iter()
+        .flat_map(|block| block_lines(block, snapshot, theme, texts))
+        .collect();
+    let height = lines.iter().map(Line::height).sum::<u16>() + 1;
+    let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, height));
+    let mut primitives = Vec::new();
+    let mut y = 0;
+    for line in &lines {
+        line.draw(&mut buffer, &mut primitives, y, theme);
+        y += line.height();
     }
     let hint = texts
         .get("overlay.settings_hint")
@@ -93,39 +55,310 @@ pub fn overlay(
     Screen { buffer, primitives }
 }
 
-/// The FPS header, the rows of each shown section and the settings hint.
-fn height(sections: &Sections) -> u16 {
-    let rows = [
-        (sections.graph, GRAPH_ROWS),
-        (sections.lows, 2),
-        (sections.cpu, 1),
-        (sections.gpu, 1),
-        (sections.ram, 1),
-        (sections.vram, 1),
-    ];
-    let shown: u16 = rows.iter().filter(|(on, _)| *on).map(|(_, n)| n).sum();
-    2 + shown + 1
+/// A value placed in the row: one column, both, or across both as one text.
+enum Slots {
+    One(String),
+    Two(String, String),
+    Wide(String),
 }
 
-/// The large FPS number, then frame generation's fps in parentheses as in
-/// `infos.png`, the unit and the frame time.
-fn header(buffer: &mut Buffer, stats: &Stats, theme: &Theme, texts: &Texts) -> Primitive {
-    let fps = format::whole(stats.fps);
-    let large_width = width(&fps) * LARGE_SCALE as u16;
-    let mut x = large_width + 1;
-    if let Some(generated) = stats.frame_generation_fps {
-        let generated = format!("({})", format::whole(Some(generated)));
-        put(buffer, x, 1, &generated, theme.frame_generation);
-        x += width(&generated) + 1;
+#[derive(Default)]
+struct Row {
+    label: String,
+    middle: Option<(String, Rgb)>,
+    right: Option<(String, Rgb)>,
+    bar: Option<Vec<(f32, Color)>>,
+}
+
+enum Line {
+    /// The large FPS, frame generation's fps and the frame time.
+    Header {
+        fps: Option<(String, Rgb)>,
+        generated: Option<String>,
+        frame_time: Option<(String, Rgb)>,
+    },
+    Graph(Vec<f32>, Rgb),
+    Title(String),
+    Row(Row),
+}
+
+impl Line {
+    fn height(&self) -> u16 {
+        match self {
+            Line::Graph(..) => GRAPH_ROWS,
+            Line::Header { fps: Some(_), .. } => LARGE_SCALE as u16,
+            _ => 1,
+        }
     }
-    put(buffer, x, 1, texts.get("overlay.fps"), theme.text);
-    let frame_time = with_unit(format::one_decimal(stats.frame_time_ms), " ms");
-    put_right(buffer, WIDTH, 1, &frame_time, theme.value);
-    Primitive::Text {
-        area: Rect::new(0, 0, large_width, 2),
-        text: fps,
-        color: color(theme.strong),
+
+    fn draw(&self, buffer: &mut Buffer, primitives: &mut Vec<Primitive>, y: u16, theme: &Theme) {
+        match self {
+            Line::Header {
+                fps,
+                generated,
+                frame_time,
+            } => primitives.extend(draw_header(buffer, y, fps, generated, frame_time, theme)),
+            Line::Graph(heights, rgb) => primitives.push(Primitive::Graph {
+                area: Rect::new(0, y, WIDTH, GRAPH_ROWS),
+                heights: graph_heights(heights),
+                color: color(*rgb),
+            }),
+            Line::Title(text) => put(buffer, 0, y, text, theme.strong),
+            Line::Row(row) => primitives.extend(draw_row(buffer, y, row, theme)),
+        }
+    }
+}
+
+fn draw_header(
+    buffer: &mut Buffer,
+    y: u16,
+    fps: &Option<(String, Rgb)>,
+    generated: &Option<String>,
+    frame_time: &Option<(String, Rgb)>,
+    theme: &Theme,
+) -> Option<Primitive> {
+    let text_y = y + LARGE_SCALE as u16 - 1;
+    if let Some((text, rgb)) = frame_time {
+        put_right(buffer, WIDTH, text_y, text, *rgb);
+    }
+    let (fps, rgb) = fps.as_ref()?;
+    let large_width = width(fps) * LARGE_SCALE as u16;
+    let mut x = large_width + 1;
+    if let Some(generated) = generated {
+        put(buffer, x, text_y, generated, theme.frame_generation);
+        x += width(generated) + 1;
+    }
+    put(buffer, x, text_y, "fps", theme.text);
+    Some(Primitive::Text {
+        area: Rect::new(0, y, large_width, LARGE_SCALE as u16),
+        text: fps.clone(),
+        color: color(*rgb),
         size: TextSize::Large,
+    })
+}
+
+fn draw_row(buffer: &mut Buffer, y: u16, row: &Row, theme: &Theme) -> Option<Primitive> {
+    put(buffer, 0, y, &row.label, theme.text);
+    if let Some((text, rgb)) = &row.middle {
+        put_right(buffer, MIDDLE_END, y, text, *rgb);
+    }
+    if let Some((text, rgb)) = &row.right {
+        put_right(buffer, WIDTH, y, text, *rgb);
+    }
+    let segments = row.bar.clone()?;
+    Some(Primitive::Line {
+        area: Rect::new(0, y, WIDTH, 1),
+        segments,
+        track: color(theme.track),
+    })
+}
+
+/// The shown items of a block that this machine can read, as the lines they
+/// fill.
+fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts) -> Vec<Line> {
+    let shown: Vec<(&Item, &Reading)> = block
+        .items
+        .iter()
+        .filter(|item| item.shown)
+        .filter_map(|item| Some((item, snapshot.reading(block.component, item.metric)?)))
+        .filter(|(_, reading)| reading.support == Support::Yes)
+        .collect();
+    if block.component.kind == Kind::Frames {
+        return frame_lines(&shown, theme, texts);
+    }
+    let mut lines = Vec::new();
+    let mut label = title(block, snapshot, texts);
+    if width(&label) > LABEL_MAX {
+        lines.push(Line::Title(std::mem::take(&mut label)));
+    }
+    let mut row: Option<Row> = None;
+    for (item, reading) in shown {
+        let item_label = own_label(block.component, item.metric, texts).unwrap_or(&label);
+        place(&mut lines, &mut row, item_label, item, reading, theme);
+    }
+    lines.extend(row.map(Line::Row));
+    lines
+}
+
+/// Puts the item in the open row when it shares the row's label and fits,
+/// else starts a new row; a graph closes the row it belongs to.
+fn place(
+    lines: &mut Vec<Line>,
+    row: &mut Option<Row>,
+    label: &str,
+    item: &Item,
+    reading: &Reading,
+    theme: &Theme,
+) {
+    let value_rgb = item.color.unwrap_or(theme.value);
+    let slots = slots(reading);
+    let fits = row
+        .as_ref()
+        .is_some_and(|r| r.label == label && fits(r, &slots));
+    if !fits {
+        lines.extend(row.take().map(Line::Row));
+    }
+    let open = row.get_or_insert_with(|| Row {
+        label: label.to_string(),
+        ..Row::default()
+    });
+    match slots {
+        Slots::One(text) if open.middle.is_none() => open.middle = Some((text, value_rgb)),
+        Slots::One(text) | Slots::Wide(text) => open.right = Some((text, value_rgb)),
+        Slots::Two(middle, right) => {
+            open.middle = Some((middle, value_rgb));
+            open.right = Some((right, value_rgb));
+        }
+    }
+    let accent = accent(reading.component.kind, theme);
+    match item.format {
+        Format::Text => {}
+        Format::TextAndBar => {
+            open.bar.get_or_insert_with(|| bar(reading, accent, theme));
+        }
+        Format::TextAndGraph => {
+            lines.extend(row.take().map(Line::Row));
+            lines.push(Line::Graph(reading.history.clone(), accent));
+        }
+    }
+}
+
+fn fits(row: &Row, slots: &Slots) -> bool {
+    match slots {
+        Slots::One(_) => row.right.is_none(),
+        Slots::Two(..) | Slots::Wide(_) => row.middle.is_none() && row.right.is_none(),
+    }
+}
+
+/// The FPS header, its graph and the rows of the lows.
+fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec<Line> {
+    let find = |metric| shown.iter().find(|(item, _)| item.metric == metric);
+    let fps = find(Metric::Fps).map(|(item, reading)| {
+        let text = format::whole(number(reading));
+        (text, item.color.unwrap_or(theme.strong))
+    });
+    let large = find(Metric::Fps).is_some_and(|(item, _)| item.size == Size::Large);
+    let generated = find(Metric::FrameGeneration)
+        .and_then(|(_, reading)| number(reading))
+        .map(|fps| format!("({})", format::whole(Some(fps))));
+    let frame_time = find(Metric::FrameTime).map(|(item, reading)| {
+        let text = with_unit(format::one_decimal(number(reading)), " ms");
+        (text, item.color.unwrap_or(theme.value))
+    });
+    let mut lines = Vec::new();
+    if fps.is_some() || frame_time.is_some() {
+        lines.push(Line::Header {
+            fps: fps.filter(|_| large),
+            generated,
+            frame_time,
+        });
+    }
+    if let Some((_, reading)) =
+        find(Metric::FrameTime).filter(|(item, _)| item.format == Format::TextAndGraph)
+    {
+        lines.push(Line::Graph(reading.history.clone(), theme.graph));
+    }
+    for (item, reading) in shown {
+        if let Some(label) = own_label(reading.component, item.metric, texts) {
+            let mut row = None;
+            place(&mut lines, &mut row, label, item, reading, theme);
+            lines.extend(row.map(Line::Row));
+        }
+    }
+    lines
+}
+
+/// The block's name on screen; a missing detected name falls back to the
+/// short one.
+fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String {
+    let short = || short_name(block.component, texts).to_string();
+    match &block.title {
+        Title::Short => short(),
+        Title::Name => snapshot
+            .name(block.component)
+            .map_or_else(short, str::to_string),
+        Title::Custom(text) => text.clone(),
+        Title::Hidden => String::new(),
+    }
+}
+
+fn short_name(component: Component, texts: &Texts) -> &str {
+    match component.kind {
+        Kind::Frames => "",
+        Kind::Cpu => texts.get("overlay.cpu"),
+        Kind::Gpu => texts.get("overlay.gpu"),
+        Kind::Memory => texts.get("overlay.ram"),
+    }
+}
+
+/// Metrics whose row carries their own label instead of the block's.
+fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str> {
+    match (component.kind, metric) {
+        (_, Metric::Low1) => Some(texts.get("overlay.low_1")),
+        (_, Metric::Low01) => Some(texts.get("overlay.low_01")),
+        (Kind::Gpu, Metric::Memory) => Some(texts.get("overlay.vram")),
+        _ => None,
+    }
+}
+
+fn number(reading: &Reading) -> Option<f32> {
+    match reading.value {
+        Some(Value::Number(value)) => Some(value),
+        _ => None,
+    }
+}
+
+fn slots(reading: &Reading) -> Slots {
+    match (reading.metric, &reading.value) {
+        (Metric::Low1 | Metric::Low01, _) => {
+            let fps = number(reading);
+            let frame_time = format::frame_time_of_fps(fps);
+            Slots::Two(
+                with_unit(format::whole(fps), " fps"),
+                with_unit(format::one_decimal(frame_time), " ms"),
+            )
+        }
+        (_, Some(Value::Ratio { used, total, .. })) => {
+            Slots::Wide(format!("{} GB", format::pair(Some(*used), Some(*total))))
+        }
+        (Metric::Memory, None) => Slots::Wide(format!("{} GB", format::pair(None, None))),
+        (Metric::Temperature, _) => Slots::One(with_unit(format::whole(number(reading)), " °C")),
+        _ => Slots::One(with_unit(format::whole(number(reading)), "%")),
+    }
+}
+
+/// The colored segments of the line under a row. For a GPU's memory, the
+/// game's share first, then other processes, as in `infos.png`.
+fn bar(reading: &Reading, accent: Rgb, theme: &Theme) -> Vec<(f32, Color)> {
+    let segments: Vec<(Option<f32>, Rgb)> = match reading.value {
+        Some(Value::Ratio {
+            used,
+            total,
+            part: Some(game),
+        }) => vec![
+            (format::fraction(Some(game), Some(total)), theme.vram_game),
+            (
+                format::fraction(Some(used - game), Some(total)),
+                theme.vram_other,
+            ),
+        ],
+        Some(Value::Ratio { used, total, .. }) => {
+            vec![(format::fraction(Some(used), Some(total)), accent)]
+        }
+        _ => vec![(format::fraction(number(reading), Some(100.0)), accent)],
+    };
+    segments
+        .into_iter()
+        .filter_map(|(fraction, rgb)| Some((fraction?, color(rgb))))
+        .collect()
+}
+
+fn accent(kind: Kind, theme: &Theme) -> Rgb {
+    match kind {
+        Kind::Frames => theme.graph,
+        Kind::Cpu => theme.cpu,
+        Kind::Gpu => theme.gpu,
+        Kind::Memory => theme.ram,
     }
 }
 
@@ -149,147 +382,73 @@ fn put_right(buffer: &mut Buffer, end: u16, y: u16, text: &str, rgb: Rgb) {
     put(buffer, end.saturating_sub(width(text)), y, text, rgb);
 }
 
-/// Each frame time as a fraction of the slowest, so spikes reach the top.
-fn graph_heights(frame_times_ms: &[f32]) -> Vec<f32> {
-    let slowest = frame_times_ms.iter().copied().fold(0.0, f32::max);
-    if slowest <= 0.0 {
+/// Each value as a fraction of the largest, so spikes reach the top.
+fn graph_heights(values: &[f32]) -> Vec<f32> {
+    let largest = values.iter().copied().fold(0.0, f32::max);
+    if largest <= 0.0 {
         return Vec::new();
     }
-    frame_times_ms.iter().map(|t| t / slowest).collect()
-}
-
-fn low_row(
-    buffer: &mut Buffer,
-    y: u16,
-    label: &str,
-    fps: Option<f32>,
-    fps_unit: &str,
-    theme: &Theme,
-) {
-    put(buffer, 0, y, label, theme.text);
-    put_right(
-        buffer,
-        MIDDLE_END,
-        y,
-        &with_unit(format::whole(fps), fps_unit),
-        theme.value,
-    );
-    let frame_time = format::frame_time_of_fps(fps);
-    put_right(
-        buffer,
-        WIDTH,
-        y,
-        &with_unit(format::one_decimal(frame_time), " ms"),
-        theme.value,
-    );
-}
-
-fn usage_row(
-    buffer: &mut Buffer,
-    y: u16,
-    label: &str,
-    (usage, temperature): (Option<f32>, Option<f32>),
-    accent: Rgb,
-    theme: &Theme,
-) -> Primitive {
-    put(buffer, 0, y, label, theme.text);
-    put_right(
-        buffer,
-        MIDDLE_END,
-        y,
-        &with_unit(format::whole(usage), "%"),
-        theme.value,
-    );
-    put_right(
-        buffer,
-        WIDTH,
-        y,
-        &with_unit(format::whole(temperature), " °C"),
-        theme.value,
-    );
-    let fill = format::fraction(usage, Some(100.0));
-    line_under(
-        y,
-        fill.map(|f| vec![(f, color(accent))]).unwrap_or_default(),
-        theme,
-    )
-}
-
-fn memory_row(
-    buffer: &mut Buffer,
-    y: u16,
-    label: &str,
-    (used, total): (Option<f32>, Option<f32>),
-    theme: &Theme,
-) {
-    put(buffer, 0, y, label, theme.text);
-    put_right(
-        buffer,
-        WIDTH,
-        y,
-        &format!("{} GB", format::pair(used, total)),
-        theme.value,
-    );
-}
-
-/// The game's share first, then other processes, as the colored segments of
-/// the VRAM line in `infos.png`.
-fn vram_segments(stats: &Stats, theme: &Theme) -> Vec<(f32, Color)> {
-    let others = stats
-        .vram_used_gb
-        .zip(stats.vram_game_gb)
-        .map(|(used, game)| used - game);
-    let game = format::fraction(stats.vram_game_gb, stats.vram_total_gb);
-    let others = format::fraction(others, stats.vram_total_gb);
-    [(game, theme.vram_game), (others, theme.vram_other)]
-        .into_iter()
-        .filter_map(|(fraction, rgb)| Some((fraction?, color(rgb))))
-        .collect()
-}
-
-fn line_under(y: u16, segments: Vec<(f32, Color)>, theme: &Theme) -> Primitive {
-    Primitive::Line {
-        area: Rect::new(0, y, WIDTH, 1),
-        segments,
-        track: color(theme.track),
-    }
+    values.iter().map(|t| t / largest).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use spectrack_core::i18n::Language;
-    use spectrack_core::settings::Settings;
 
-    fn sample() -> Stats {
-        Stats {
-            fps: Some(59.6),
-            frame_generation_fps: Some(119.4),
-            frame_time_ms: Some(16.78),
-            low_1_fps: Some(48.0),
-            low_01_fps: Some(41.0),
-            cpu_usage_pct: Some(37.0),
-            cpu_temp_c: Some(62.0),
-            gpu_usage_pct: Some(98.0),
-            gpu_temp_c: Some(71.0),
-            ram_used_gb: Some(14.2),
-            ram_total_gb: Some(31.9),
-            vram_game_gb: Some(6.0),
-            vram_used_gb: Some(7.2),
-            vram_total_gb: Some(12.0),
-            frame_times_ms: vec![10.0, 20.0, 15.0],
+    fn component(kind: Kind) -> Component {
+        Component::first(kind)
+    }
+
+    fn reading(kind: Kind, metric: Metric, value: Option<Value>) -> Reading {
+        Reading {
+            component: component(kind),
+            metric,
+            support: Support::Yes,
+            value,
+            history: Vec::new(),
         }
     }
 
-    fn screen(stats: &Stats) -> Screen {
+    fn number(kind: Kind, metric: Metric, value: f32) -> Reading {
+        reading(kind, metric, Some(Value::Number(value)))
+    }
+
+    fn ratio(kind: Kind, used: f32, total: f32, part: Option<f32>) -> Reading {
+        let value = Value::Ratio { used, total, part };
+        reading(kind, Metric::Memory, Some(value))
+    }
+
+    fn sample() -> Snapshot {
+        let frame_time = Reading {
+            history: vec![10.0, 20.0, 15.0],
+            ..number(Kind::Frames, Metric::FrameTime, 16.78)
+        };
+        Snapshot {
+            names: vec![(component(Kind::Cpu), "AMD Ryzen 7 9800X3D".into())],
+            readings: vec![
+                number(Kind::Frames, Metric::Fps, 59.6),
+                number(Kind::Frames, Metric::FrameGeneration, 119.4),
+                frame_time,
+                number(Kind::Frames, Metric::Low1, 48.0),
+                number(Kind::Frames, Metric::Low01, 41.0),
+                number(Kind::Cpu, Metric::Usage, 37.0),
+                number(Kind::Cpu, Metric::Temperature, 62.0),
+                number(Kind::Gpu, Metric::Usage, 98.0),
+                number(Kind::Gpu, Metric::Temperature, 71.0),
+                ratio(Kind::Gpu, 7.2, 12.0, Some(6.0)),
+                ratio(Kind::Memory, 14.2, 31.9, None),
+            ],
+        }
+    }
+
+    fn screen_of(snapshot: &Snapshot, layout: &Layout) -> Screen {
         let texts = Texts::load(Language::En);
-        overlay(
-            stats,
-            &Settings::default().sections,
-            &Theme::default(),
-            &texts,
-            "F10",
-        )
+        overlay(snapshot, layout, &Theme::default(), &texts, "F10")
+    }
+
+    fn screen(snapshot: &Snapshot) -> Screen {
+        screen_of(snapshot, &Layout::default())
     }
 
     fn row(screen: &Screen, y: u16) -> String {
@@ -323,11 +482,11 @@ mod tests {
             format!("CPU{}37%{}62 °C", " ".repeat(14), " ".repeat(5))
         );
         assert!(row(&screen, 7).starts_with("GPU"));
+        assert!(row(&screen, 8).starts_with("VRAM"));
         assert_eq!(
-            row(&screen, 8),
+            row(&screen, 9),
             format!("RAM{}14.2 / 31.9 GB", " ".repeat(13))
         );
-        assert!(row(&screen, 9).starts_with("VRAM"));
         assert_eq!(row(&screen, 10), "");
     }
 
@@ -354,11 +513,11 @@ mod tests {
 
     #[test]
     fn frame_generation_is_left_out_when_off() {
-        let stats = Stats {
-            frame_generation_fps: None,
-            ..sample()
-        };
-        assert!(row(&screen(&stats), 1).starts_with("     fps"));
+        let mut snapshot = sample();
+        snapshot
+            .readings
+            .retain(|r| r.metric != Metric::FrameGeneration);
+        assert!(row(&screen(&snapshot), 1).starts_with("     fps"));
     }
 
     #[test]
@@ -374,18 +533,23 @@ mod tests {
     #[test]
     fn lines_show_usage_and_vram_split() {
         let theme = Theme::default();
-        let color = |rgb: Rgb| Color::Rgb(rgb.0, rgb.1, rgb.2);
         let screen = screen(&sample());
         let lines = lines(&screen);
         assert_eq!(lines[0], &vec![(0.37, color(theme.cpu))]);
         assert_eq!(lines[1], &vec![(0.98, color(theme.gpu))]);
-        assert_eq!(lines[3][0], (0.5, color(theme.vram_game)));
-        assert!((lines[3][1].0 - 0.1).abs() < 1e-6);
+        assert_eq!(lines[2][0], (0.5, color(theme.vram_game)));
+        assert!((lines[2][1].0 - 0.1).abs() < 1e-6);
+        assert_eq!(lines[3].len(), 1);
     }
 
     #[test]
     fn missing_values_show_a_dash_and_draw_no_fill() {
-        let screen = screen(&Stats::default());
+        let mut snapshot = sample();
+        snapshot.readings.iter_mut().for_each(|r| {
+            r.value = None;
+            r.history.clear();
+        });
+        let screen = screen(&snapshot);
         assert_eq!(
             row(&screen, 6),
             format!("CPU{}{MISSING}{}{MISSING}", " ".repeat(16), " ".repeat(9))
@@ -399,18 +563,39 @@ mod tests {
         );
     }
 
+    /// The default layout without the lows and the GPU's usage and
+    /// temperature, and with the frame time as text only.
+    fn sparse_layout() -> Layout {
+        let mut layout = Layout::default();
+        for block in &mut layout.blocks {
+            let gpu = block.component.kind == Kind::Gpu;
+            for item in &mut block.items {
+                let low = matches!(item.metric, Metric::Low1 | Metric::Low01);
+                if low || gpu && item.metric != Metric::Memory {
+                    item.shown = false;
+                }
+                if item.metric == Metric::FrameTime {
+                    item.format = Format::Text;
+                }
+            }
+        }
+        layout
+    }
+
     #[test]
-    fn hidden_sections_leave_no_gap() {
-        let mut sections = Settings::default().sections;
-        sections.graph = false;
-        sections.lows = false;
-        sections.gpu = false;
-        let texts = Texts::load(Language::En);
-        let screen = overlay(&sample(), &sections, &Theme::default(), &texts, "F10");
+    fn hidden_and_unreadable_items_leave_no_gap() {
+        let layout = sparse_layout();
+        let mut snapshot = sample();
+        let cpu_temperature = snapshot
+            .readings
+            .iter_mut()
+            .find(|r| r.component.kind == Kind::Cpu && r.metric == Metric::Temperature);
+        cpu_temperature.unwrap().support = Support::NeedsPawnIo;
+        let screen = screen_of(&snapshot, &layout);
         assert_eq!(screen.buffer.area.height, 6);
-        assert!(row(&screen, 2).starts_with("CPU"));
-        assert!(row(&screen, 3).starts_with("RAM"));
-        assert!(row(&screen, 4).starts_with("VRAM"));
+        assert_eq!(row(&screen, 2), format!("CPU{}37%", " ".repeat(14)));
+        assert!(row(&screen, 3).starts_with("VRAM"));
+        assert!(row(&screen, 4).starts_with("RAM"));
         assert!(
             !screen
                 .primitives
@@ -426,5 +611,19 @@ mod tests {
             _ => None,
         });
         assert_eq!(hint_row, Some(5));
+    }
+
+    #[test]
+    fn a_long_name_takes_its_own_row_and_a_color_overrides_the_theme() {
+        let mut layout = Layout::default();
+        let cpu = &mut layout.blocks[1];
+        cpu.title = Title::Name;
+        cpu.items[1].color = Some(Rgb(1, 2, 3));
+        let screen = screen_of(&sample(), &layout);
+        assert_eq!(row(&screen, 6), "AMD Ryzen 7 9800X3D");
+        let values = format!("{}37%{}62 °C", " ".repeat(17), " ".repeat(5));
+        assert_eq!(row(&screen, 7), values);
+        assert_eq!(screen.buffer[(WIDTH - 1, 7)].fg, Color::Rgb(1, 2, 3));
+        assert!(row(&screen, 8).starts_with("GPU"));
     }
 }
