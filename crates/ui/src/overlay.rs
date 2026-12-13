@@ -195,14 +195,17 @@ fn draw_row(buffer: &mut Buffer, y: u16, row: &Row, theme: &Theme) -> Vec<Primit
 /// The shown items of a block that this machine can read, as the lines they
 /// fill.
 fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts) -> Vec<Line> {
+    let Some(component) = block.component else {
+        return category_lines(block, snapshot, theme, texts);
+    };
     let shown: Vec<(&Item, &Reading)> = block
         .items
         .iter()
         .filter(|item| item.shown)
-        .filter_map(|item| Some((item, snapshot.reading(block.component, item.metric)?)))
+        .filter_map(|item| Some((item, snapshot.reading(item.component, item.metric)?)))
         .filter(|(_, reading)| reading.support == Support::Yes)
         .collect();
-    if block.component.kind == Kind::Frames {
+    if component.kind == Kind::Frames {
         return frame_lines(&shown, theme, texts);
     }
     // Else a block with every metric hidden would still show its title.
@@ -212,7 +215,7 @@ fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts)
     let mut lines = Vec::new();
     let mut label = title(block, snapshot, texts);
     // Every program row has its own label, so the name heads them on its own.
-    let own_line = block.component.kind == Kind::Program && !label.is_empty();
+    let own_line = component.kind == Kind::Program && !label.is_empty();
     if own_line || width(&label) > LABEL_MAX {
         lines.push(Line::Title(std::mem::take(&mut label)));
     }
@@ -226,11 +229,34 @@ fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts)
         let item_label = item
             .label
             .as_deref()
-            .or_else(|| own_label(block.component, item.metric, texts))
+            .or_else(|| own_label(item.component, item.metric, texts))
             .unwrap_or(&label);
         place(&mut lines, &mut row, item_label, item, reading, theme);
     }
     lines.extend(row.map(Line::Row));
+    lines
+}
+
+/// A category the user made: its name on its own line, then each run of its
+/// items from one component drawn as that component's block, so each row is
+/// labeled with the component's short name (2026-12-13).
+fn category_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts) -> Vec<Line> {
+    let mut lines: Vec<Line> = block
+        .items
+        .chunk_by(|a, b| a.component == b.component)
+        .flat_map(|run| {
+            let part = Block {
+                component: Some(run[0].component),
+                title: Title::Short,
+                custom_title: String::new(),
+                items: run.to_vec(),
+            };
+            block_lines(&part, snapshot, theme, texts)
+        })
+        .collect();
+    if !lines.is_empty() && !block.custom_title.is_empty() {
+        lines.insert(0, Line::Title(block.custom_title.clone()));
+    }
     lines
 }
 
@@ -403,8 +429,11 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
 /// short one.
 /// With several components of a kind, the short name is numbered from 1,
 /// "GPU1" and "GPU2", so each block says which one it is.
+/// A category shows the name it was given.
 pub(crate) fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String {
-    let component = block.component;
+    let Some(component) = block.component else {
+        return block.custom_title.clone();
+    };
     let several = snapshot
         .components()
         .iter()
@@ -415,9 +444,7 @@ pub(crate) fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String
     };
     match &block.title {
         Title::Short => short(),
-        Title::Name => snapshot
-            .name(block.component)
-            .map_or_else(short, str::to_string),
+        Title::Name => snapshot.name(component).map_or_else(short, str::to_string),
         Title::Custom if block.custom_title.is_empty() => short(),
         Title::Custom => block.custom_title.clone(),
         Title::Hidden => String::new(),
@@ -645,6 +672,33 @@ mod tests {
         assert_eq!(row(&screen, 10), "");
     }
 
+    #[test]
+    fn a_category_heads_its_rows_and_labels_each_with_its_component() {
+        let item = |kind, metric| Item::new(component(kind), metric, Graph::None);
+        let category = Block {
+            component: None,
+            title: Title::Custom,
+            custom_title: "Temps".into(),
+            items: vec![
+                item(Kind::Cpu, Metric::Usage),
+                item(Kind::Cpu, Metric::Temperature),
+                item(Kind::Gpu, Metric::Temperature),
+            ],
+        };
+        let layout = Layout {
+            blocks: vec![category],
+            detected: Vec::new(),
+        };
+        let screen = screen_of(&sample(), &layout);
+        assert_eq!(row(&screen, 0), "Temps");
+        assert_eq!(
+            row(&screen, 1),
+            format!("CPU{}37%{}62 °C", " ".repeat(14), " ".repeat(5))
+        );
+        assert_eq!(row(&screen, 2), format!("GPU{}71 °C", " ".repeat(12)));
+        assert_eq!(row(&screen, 3), "");
+    }
+
     fn text_of_size(screen: &Screen, wanted: TextSize) -> Option<&str> {
         screen.primitives.iter().find_map(|p| match p {
             Primitive::Text { text, size, .. } if *size == wanted => Some(text.as_str()),
@@ -723,7 +777,7 @@ mod tests {
     fn sparse_layout() -> Layout {
         let mut layout = Layout::default();
         for block in &mut layout.blocks {
-            let gpu = block.component.kind == Kind::Gpu;
+            let gpu = block.component.is_some_and(|c| c.kind == Kind::Gpu);
             for item in &mut block.items {
                 let low = matches!(item.metric, Metric::Low1 | Metric::Low01);
                 if low || gpu && item.metric != Metric::Memory {

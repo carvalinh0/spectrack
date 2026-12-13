@@ -14,7 +14,7 @@ use ratatui_core::style::{Color, Style};
 use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
 use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
-use spectrack_core::reading::{Kind, Metric, Snapshot, Support};
+use spectrack_core::reading::{Component, Kind, Metric, Snapshot, Support};
 use spectrack_core::settings::{Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
@@ -53,16 +53,21 @@ impl Tab {
                 Row::Setting(Setting::GraphOpacity),
                 Row::Setting(Setting::Lows),
             ],
+            // A category ends with its [ + ], and the list with the [ + ]
+            // that makes a category (2026-12-13).
             Tab::Stats => layout
                 .blocks
                 .iter()
                 .enumerate()
                 .flat_map(|(block, b)| {
                     let items = (0..b.items.len()).map(move |item| Target::Item(block, item));
+                    let add = b.component.is_none().then_some(Target::Add(block));
                     std::iter::once(Target::Block(block))
                         .chain(items)
+                        .chain(add)
                         .map(Row::Open)
                 })
+                .chain([Row::Edit(Field::NewCategory)])
                 .collect(),
         }
     }
@@ -80,6 +85,17 @@ impl Tab {
 enum Target {
     Block(usize),
     Item(usize, usize),
+    /// The [ + ] of a category: the metrics it can add.
+    Add(usize),
+}
+
+/// What Enter does at once on a row of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    /// Adds the metric at this index of `Layout::addable` to the category.
+    Add(usize, usize),
+    DeleteBlock(usize),
+    DeleteItem(usize, usize),
 }
 
 /// A text the user types.
@@ -89,6 +105,8 @@ enum Field {
     Title(usize),
     /// An item's color as `#RRGGBB`.
     Color(usize, usize),
+    /// The name of a category to make.
+    NewCategory,
 }
 
 /// What Enter does on a row.
@@ -97,6 +115,7 @@ enum Row {
     Setting(Setting),
     Open(Target),
     Edit(Field),
+    Do(Command),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,7 +412,23 @@ impl Menu {
                 }
             }
             Row::Edit(field) => self.editing = Some(field_text(field, layout)),
+            Row::Do(command) => self.run(command, settings),
         }
+    }
+
+    /// Adds or deletes, then goes back to the list, whose cursor stays in
+    /// place: on the added metric, or on what followed the deleted row.
+    fn run(&mut self, command: Command, settings: &mut Settings) {
+        match command {
+            Command::Add(block, index) => {
+                let item = settings.layout.addable(block).swap_remove(index);
+                settings.add_item(block, item);
+            }
+            Command::DeleteBlock(block) => settings.delete_block(block),
+            Command::DeleteItem(block, item) => settings.delete_item(block, item),
+        }
+        self.page = None;
+        self.row = self.row.min(self.rows(&settings.layout).len() - 1);
     }
 
     /// While typing, Enter keeps the text and Esc drops it. A character that
@@ -473,8 +508,9 @@ impl Menu {
             Some(Target::Item(block, item)) => format!(
                 "{} / {}",
                 block_label(layout, block, texts),
-                texts.get(&item_key(layout, block, item))
+                texts.get(&item_key(item_of(layout, block, item)))
             ),
+            Some(Target::Add(block)) => format!("{} / [ + ]", block_label(layout, block, texts)),
         }
     }
 
@@ -489,48 +525,69 @@ impl Menu {
     }
 }
 
-/// The settings of a block or metric. A setting with a single choice for the
-/// metric is left out; the frames block has no title, so it has no page.
+/// The settings of a block or metric, ending with its Delete, or the metrics a
+/// category can add. A setting with a single choice for the metric is left
+/// out; the frames block has no title, and a category only its name.
 fn page_rows(target: Target, layout: &Layout) -> Vec<Row> {
-    match target {
-        Target::Block(block) if layout.blocks[block].component.kind == Kind::Frames => Vec::new(),
-        Target::Block(block) => vec![
+    let (mut rows, delete) = match target {
+        Target::Add(block) => {
+            let count = layout.addable(block).len();
+            return (0..count)
+                .map(|i| Row::Do(Command::Add(block, i)))
+                .collect();
+        }
+        Target::Block(block) => (block_rows(layout, block), Command::DeleteBlock(block)),
+        Target::Item(block, item) => (
+            item_rows(layout, block, item),
+            Command::DeleteItem(block, item),
+        ),
+    };
+    rows.push(Row::Do(delete));
+    rows
+}
+
+fn block_rows(layout: &Layout, block: usize) -> Vec<Row> {
+    match layout.blocks[block].component {
+        Some(component) if component.kind == Kind::Frames => Vec::new(),
+        Some(_) => vec![
             Row::Setting(Setting::Title { block }),
             Row::Edit(Field::Title(block)),
         ],
-        Target::Item(block, item) => {
-            let metric = layout.blocks[block].items[item].metric;
-            let offered = [
-                (true, Row::Setting(Setting::Shown { block, item })),
-                (
-                    display::graphs(metric).len() > 1,
-                    Row::Setting(Setting::Graph { block, item }),
-                ),
-                (
-                    display::sizes(metric).len() > 1,
-                    Row::Setting(Setting::Size { block, item }),
-                ),
-                (true, Row::Setting(Setting::Color { block, item })),
-                (true, Row::Edit(Field::Color(block, item))),
-                (
-                    display::takes_label(metric),
-                    Row::Edit(Field::Label(block, item)),
-                ),
-            ];
-            offered
-                .into_iter()
-                .filter_map(|(offer, row)| offer.then_some(row))
-                .collect()
-        }
+        None => vec![Row::Edit(Field::Title(block))],
     }
+}
+
+fn item_rows(layout: &Layout, block: usize, item: usize) -> Vec<Row> {
+    let metric = layout.blocks[block].items[item].metric;
+    let offered = [
+        (true, Row::Setting(Setting::Shown { block, item })),
+        (
+            display::graphs(metric).len() > 1,
+            Row::Setting(Setting::Graph { block, item }),
+        ),
+        (
+            display::sizes(metric).len() > 1,
+            Row::Setting(Setting::Size { block, item }),
+        ),
+        (true, Row::Setting(Setting::Color { block, item })),
+        (true, Row::Edit(Field::Color(block, item))),
+        (
+            display::takes_label(metric),
+            Row::Edit(Field::Label(block, item)),
+        ),
+    ];
+    offered
+        .into_iter()
+        .filter_map(|(offer, row)| offer.then_some(row))
+        .collect()
 }
 
 /// Whether the metric of a list row can be read here; other rows always can.
 fn support(row: Row, layout: &Layout, snapshot: &Snapshot) -> Support {
     match row {
         Row::Open(Target::Item(block, item)) => {
-            let block = &layout.blocks[block];
-            snapshot.support(block.component, block.items[item].metric)
+            let item = item_of(layout, block, item);
+            snapshot.support(item.component, item.metric)
         }
         _ => Support::Yes,
     }
@@ -547,6 +604,7 @@ fn field_text(field: Field, layout: &Layout) -> String {
             .color
             .map(Rgb::hex)
             .unwrap_or_default(),
+        Field::NewCategory => String::new(),
     }
 }
 
@@ -555,7 +613,7 @@ fn field_text(field: Field, layout: &Layout) -> String {
 fn max_width(field: Field) -> u16 {
     match field {
         Field::Label(..) => LABEL_MAX,
-        Field::Title(_) => OVERLAY_WIDTH,
+        Field::Title(_) | Field::NewCategory => OVERLAY_WIDTH,
         Field::Color(..) => HEX_WIDTH,
     }
 }
@@ -578,6 +636,9 @@ fn keep(field: Field, text: &str, settings: &mut Settings) -> bool {
         Field::Label(block, item) => settings.set_label(block, item, text),
         Field::Title(block) => settings.set_custom_title(block, text),
         Field::Color(block, item) => return settings.set_color(block, item, text),
+        Field::NewCategory => {
+            settings.add_category(text);
+        }
     }
     true
 }
@@ -609,10 +670,17 @@ fn label(row: Row, layout: &Layout, texts: &Texts) -> String {
     let key = match row {
         Row::Open(Target::Block(block)) => return block_label(layout, block, texts),
         Row::Open(Target::Item(block, item)) => {
-            return format!("  {}", texts.get(&item_key(layout, block, item)));
+            return format!("  {}", texts.get(&item_key(item_of(layout, block, item))));
         }
+        Row::Open(Target::Add(_)) => return "  [ + ]".to_string(),
+        Row::Edit(Field::NewCategory) => return "[ + ]".to_string(),
+        Row::Do(Command::Add(block, index)) => item_key(&layout.addable(block)[index]),
+        Row::Do(_) => "page.delete".to_string(),
         Row::Setting(setting) => setting_key(setting).to_string(),
         Row::Edit(Field::Label(..)) => "page.label".to_string(),
+        Row::Edit(Field::Title(block)) if layout.blocks[block].component.is_none() => {
+            "page.name".to_string()
+        }
         Row::Edit(Field::Title(_)) => "page.custom_title".to_string(),
         Row::Edit(Field::Color(..)) => "page.hex_color".to_string(),
     };
@@ -645,19 +713,24 @@ fn arrow_at(column: u16, shown: &str) -> Option<bool> {
     }
 }
 
-fn block_key(layout: &Layout, block: usize) -> String {
-    format!("block.{}", kind_key(layout.blocks[block].component.kind))
+/// A category shows the name it was given.
+fn block_label(layout: &Layout, block: usize, texts: &Texts) -> String {
+    match layout.blocks[block].component {
+        Some(component) => component_label(component, layout, texts),
+        None => layout.blocks[block].custom_title.clone(),
+    }
 }
 
-/// Numbered from 1 when the layout has several blocks of the kind, as the
+/// Numbered from 1 when several components of the kind were found, as the
 /// overlay's short titles are.
-fn block_label(layout: &Layout, block: usize, texts: &Texts) -> String {
-    let component = layout.blocks[block].component;
-    let name = texts.get(&block_key(layout, block)).to_string();
+fn component_label(component: Component, layout: &Layout, texts: &Texts) -> String {
+    let name = texts
+        .get(&format!("block.{}", kind_key(component.kind)))
+        .to_string();
     let several = layout
-        .blocks
+        .detected
         .iter()
-        .any(|b| b.component.kind == component.kind && b.component != component);
+        .any(|c| c.kind == component.kind && *c != component);
     match several {
         true => format!("{name}{}", u16::from(component.index) + 1),
         false => name,
@@ -666,11 +739,11 @@ fn block_label(layout: &Layout, block: usize, texts: &Texts) -> String {
 
 /// An item's label names its component too, since a metric such as usage
 /// repeats in every block.
-fn item_key(layout: &Layout, block: usize, item: usize) -> String {
+fn item_key(item: &Item) -> String {
     format!(
         "item.{}.{}",
-        kind_key(layout.blocks[block].component.kind),
-        metric_key(item_of(layout, block, item).metric)
+        kind_key(item.component.kind),
+        metric_key(item.metric)
     )
 }
 
@@ -706,12 +779,20 @@ fn description_key(row: Row, layout: &Layout, snapshot: &Snapshot) -> &'static s
     match row {
         Row::Setting(setting) => setting_description_key(setting),
         Row::Edit(Field::Label(..)) => "description.label",
+        Row::Edit(Field::Title(block)) if layout.blocks[block].component.is_none() => {
+            "description.name"
+        }
         Row::Edit(Field::Title(_)) => "description.custom_title",
         Row::Edit(Field::Color(..)) => "description.hex_color",
-        Row::Open(Target::Block(block)) if page_rows(Target::Block(block), layout).is_empty() => {
-            "description.frames"
-        }
-        Row::Open(Target::Block(_)) => "description.block",
+        Row::Edit(Field::NewCategory) => "description.new_category",
+        Row::Open(Target::Add(_)) => "description.add_metric",
+        Row::Do(Command::Add(..)) => "description.pick",
+        Row::Do(_) => "description.delete",
+        Row::Open(Target::Block(block)) => match layout.blocks[block].component {
+            Some(component) if component.kind == Kind::Frames => "description.frames",
+            Some(_) => "description.block",
+            None => "description.category",
+        },
         Row::Open(Target::Item(..)) => match support(row, layout, snapshot) {
             Support::Yes => "description.item",
             Support::Unsupported => "support.unsupported.description",
@@ -757,13 +838,19 @@ fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> S
             Some(rgb) => rgb.hex(),
             None => color_value(None, texts),
         },
+        Row::Open(Target::Add(_)) => texts.get("menu.add_metric").to_string(),
+        Row::Edit(Field::NewCategory) => texts.get("menu.new_category").to_string(),
+        Row::Do(Command::Add(block, index)) => {
+            component_label(layout.addable(block)[index].component, layout, texts)
+        }
+        Row::Do(_) => String::new(),
     }
 }
 
 /// A block shows its title as the overlay draws it.
 fn block_value(block: usize, layout: &Layout, snapshot: &Snapshot, texts: &Texts) -> String {
     let block = &layout.blocks[block];
-    if block.component.kind == Kind::Frames {
+    if block.component.is_some_and(|c| c.kind == Kind::Frames) {
         return String::new();
     }
     let title = overlay::title(block, snapshot, texts);
@@ -881,7 +968,7 @@ mod tests {
             .iter()
             .flat_map(|block| {
                 block.items.iter().map(|item| Reading {
-                    component: block.component,
+                    component: item.component,
                     metric: item.metric,
                     support: Support::Yes,
                     value: None,
@@ -1190,7 +1277,7 @@ mod tests {
                 "  RAM in use",
             ]
         );
-        assert!(row(&screen, 1).ends_with("1/22"));
+        assert!(row(&screen, 1).ends_with("1/23"));
         assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
         assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
     }
@@ -1204,16 +1291,16 @@ mod tests {
         };
         settings.layout.add_detected(&[second]);
         let count = Tab::Stats.rows(&settings.layout).len();
-        assert_eq!(count, 26);
+        assert_eq!(count, 27);
         press(&mut menu, &mut settings, &[Input::Right]);
         press(&mut menu, &mut settings, &vec![Input::Down; count]);
         let screen = screen_of(&menu, &settings, &readable());
         let shown = labels(&screen, MAX_ROWS);
-        assert_eq!(shown[0], "GPU1");
-        assert_eq!(shown[4], "GPU2");
-        assert_eq!(shown[8], "RAM");
-        assert_eq!(shown[15], "  Spectrack version");
-        assert!(row(&screen, 1).ends_with("26/26"));
+        assert_eq!(shown[3], "GPU2");
+        assert_eq!(shown[7], "RAM");
+        assert_eq!(shown[14], "  Spectrack version");
+        assert_eq!(shown[15], "[ + ]");
+        assert!(row(&screen, 1).ends_with("27/27"));
         let bottom = ROWS_TOP + MAX_ROWS - 1;
         let selection = color(Theme::default().selection);
         assert_eq!(screen.buffer[(0, bottom)].bg, selection);
@@ -1252,7 +1339,7 @@ mod tests {
             .layout
             .blocks
             .iter()
-            .map(|b| b.component.kind)
+            .map(|b| b.component.unwrap().kind)
             .collect();
         let rest = [Kind::Memory, Kind::Program, Kind::Spectrack];
         assert_eq!(kinds[..3], [Kind::Frames, Kind::Gpu, Kind::Cpu]);
@@ -1316,9 +1403,12 @@ mod tests {
             &[Input::Right, Input::Down, Input::Enter],
         );
         let screen = screen_of(&menu, &settings, &readable());
-        assert_eq!(labels(&screen, 4), ["Show", "Size", "Color", "Hex color"]);
+        assert_eq!(
+            labels(&screen, 5),
+            ["Show", "Size", "Color", "Hex color", "Delete"]
+        );
         assert!(row(&screen, 1).starts_with(" Frames / FPS"));
-        assert_eq!(row(&screen, ROWS_TOP + 4), "");
+        assert_eq!(row(&screen, ROWS_TOP + 5), "");
 
         let mut inputs = vec![Input::Escape];
         inputs.extend([Input::Down; CPU_USAGE_ROW - 1]);
@@ -1414,6 +1504,88 @@ mod tests {
         assert_eq!(settings.layout.blocks[1].items[0].color, None);
         let screen = screen_of(&menu, &settings, &readable());
         assert!(row(&screen, ROWS_TOP + 3).ends_with("theme"));
+    }
+
+    #[test]
+    fn the_last_plus_makes_a_named_category_with_a_plus_of_its_own() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &[Input::Right, Input::Up]);
+        press(&mut menu, &mut settings, &[Input::Down; 30]);
+        let last = ROWS_TOP + MAX_ROWS - 1;
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, last).starts_with("  [ + ]"));
+        assert!(row(&screen, last).ends_with("new category"));
+
+        let mut inputs = vec![Input::Enter];
+        inputs.extend(typed("Temps"));
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        let category = &settings.layout.blocks[6];
+        assert_eq!(
+            (category.component, category.custom_title.as_str()),
+            (None, "Temps")
+        );
+        assert_eq!(menu.row, 22);
+        press(&mut menu, &mut settings, &[Input::Down, Input::Down]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(
+            labels(&screen, MAX_ROWS)[MAX_ROWS as usize - 3..],
+            ["Temps", "  [ + ]", "[ + ]"]
+        );
+        assert!(row(&screen, last - 1).ends_with("add a metric"));
+    }
+
+    #[test]
+    fn a_category_plus_lists_what_it_lacks_and_enter_adds_a_copy() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        settings.add_category("Temps");
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; 23]);
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 1).starts_with(" Temps / [ + ]"));
+        assert_eq!(labels(&screen, 2), ["FPS", "Frame generation FPS"]);
+        assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
+
+        press(
+            &mut menu,
+            &mut settings,
+            &[[Input::Down; 6].as_slice(), &[Input::Enter]].concat(),
+        );
+        let added = &settings.layout.blocks[6].items;
+        assert_eq!(added.len(), 1);
+        assert_eq!(
+            (added[0].metric, added[0].shown),
+            (Metric::Temperature, true)
+        );
+        assert_eq!(settings.layout.blocks[1].items.len(), 3);
+        assert_eq!((menu.page, menu.row), (None, 23));
+
+        press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
+        assert_eq!(menu.rows(&settings.layout).len(), 15);
+    }
+
+    #[test]
+    fn delete_rows_remove_a_metric_or_any_block() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right, Input::Down, Input::Enter];
+        inputs.extend([Input::Down; 4]);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 4).starts_with("  Delete"));
+        press(&mut menu, &mut settings, &[Input::Enter]);
+        assert_eq!(settings.layout.blocks[0].items.len(), 4);
+        assert_eq!((menu.page, menu.row), (None, 1));
+
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Up, Input::Enter, Input::Enter],
+        );
+        let first = settings.layout.blocks[0].component;
+        assert_eq!(first, Some(Component::first(Kind::Cpu)));
+        assert_eq!((menu.page, menu.row), (None, 0));
     }
 
     #[test]

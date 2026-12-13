@@ -1,7 +1,9 @@
 //! What the overlay shows and how, in the spirit of Afterburner's settings:
 //! one block per component, and per metric whether it is shown, its graph,
 //! color and size. A block keeps a component's metrics together, so another
-//! component's line never falls between them.
+//! component's line never falls between them. The user may add categories
+//! that gather copies of metrics from several components, and delete any
+//! block (2026-12-13).
 
 use crate::reading::{Component, Kind, Metric};
 use crate::theme::Rgb;
@@ -60,6 +62,8 @@ pub const COLORS: [(&str, Rgb); 7] = [
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
+    /// Where the value is read; in a block of one component, that component.
+    pub component: Component,
     pub metric: Metric,
     pub shown: bool,
     pub graph: Graph,
@@ -72,8 +76,9 @@ pub struct Item {
 }
 
 impl Item {
-    pub const fn new(metric: Metric, graph: Graph) -> Self {
+    pub const fn new(component: Component, metric: Metric, graph: Graph) -> Self {
         Self {
+            component,
             metric,
             shown: true,
             graph,
@@ -86,7 +91,9 @@ impl Item {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
-    pub component: Component,
+    /// `None` for a category the user made, whose items may come from
+    /// several components.
+    pub component: Option<Component>,
     pub title: Title,
     /// Kept while another title is chosen, so cycling back restores it.
     pub custom_title: String,
@@ -136,6 +143,9 @@ pub fn takes_label(metric: Metric) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub blocks: Vec<Block>,
+    /// Every component found, kept when its block is deleted, so its metrics
+    /// can still be added to a category (2026-12-13).
+    pub detected: Vec<Component>,
 }
 
 impl Layout {
@@ -144,79 +154,113 @@ impl Layout {
     /// the same kind are shown apart (task.md, "Nomes").
     pub fn add_detected(&mut self, components: &[Component]) {
         for &component in components {
-            if self.blocks.iter().any(|b| b.component == component) {
+            if !self.detected.contains(&component) {
+                self.detected.push(component);
+            }
+            if self.blocks.iter().any(|b| b.component == Some(component)) {
                 continue;
             }
+            let of_kind = |b: &Block| b.component.is_some_and(|c| c.kind == component.kind);
             let mut defaults = Layout::default().blocks.into_iter();
-            let Some(template) = defaults.find(|b| b.component.kind == component.kind) else {
+            let Some(mut block) = defaults.find(of_kind) else {
                 continue;
             };
+            block.component = Some(component);
+            for item in &mut block.items {
+                item.component = component;
+            }
             let at = self
                 .blocks
                 .iter()
-                .rposition(|b| b.component.kind == component.kind)
+                .rposition(of_kind)
                 .map_or(self.blocks.len(), |last| last + 1);
-            self.blocks.insert(
-                at,
-                Block {
-                    component,
-                    ..template
-                },
-            );
+            self.blocks.insert(at, block);
         }
+    }
+
+    /// Copies, shown, of the default items of each detected component in the
+    /// order of the default blocks, less those the block already has.
+    pub fn addable(&self, block: usize) -> Vec<Item> {
+        let defaults = Layout::default().blocks;
+        let rank = |component: &Component| {
+            let of_kind = |b: &Block| b.component.is_some_and(|d| d.kind == component.kind);
+            (defaults.iter().position(of_kind), component.index)
+        };
+        let mut detected = self.detected.clone();
+        detected.sort_by_key(rank);
+        let has = &self.blocks[block].items;
+        let template = |component: Component| {
+            let of_kind = |b: &&Block| b.component.is_some_and(|d| d.kind == component.kind);
+            defaults.iter().find(of_kind).map_or(&[][..], |b| &b.items)
+        };
+        detected
+            .into_iter()
+            .flat_map(|component| {
+                template(component).iter().map(move |item| Item {
+                    component,
+                    shown: true,
+                    ..item.clone()
+                })
+            })
+            .filter(|item| {
+                !has.iter()
+                    .any(|i| i.component == item.component && i.metric == item.metric)
+            })
+            .collect()
     }
 }
 
 impl Default for Layout {
     /// The overlay of `infos.png`, with VRAM in the GPU's block.
     fn default() -> Self {
-        let block = |kind, items| Block {
-            component: Component::first(kind),
-            title: Title::Short,
-            custom_title: String::new(),
-            items,
+        let block = |kind, items: &dyn Fn(Component) -> Vec<Item>| {
+            let component = Component::first(kind);
+            Block {
+                component: Some(component),
+                title: Title::Short,
+                custom_title: String::new(),
+                items: items(component),
+            }
         };
-        let fps = Item {
+        let fps = |c| Item {
             size: Size::Large,
-            ..Item::new(Metric::Fps, Graph::None)
+            ..Item::new(c, Metric::Fps, Graph::None)
         };
-        let usage = || Item::new(Metric::Usage, Graph::UsageLine);
-        let temperature = || Item::new(Metric::Temperature, Graph::None);
-        let memory = || Item::new(Metric::Memory, Graph::UsageLine);
-        let threads = Item {
+        let usage = |c| Item::new(c, Metric::Usage, Graph::UsageLine);
+        let temperature = |c| Item::new(c, Metric::Temperature, Graph::None);
+        let memory = |c| Item::new(c, Metric::Memory, Graph::UsageLine);
+        let threads = |c| Item {
             shown: false,
-            ..Item::new(Metric::ThreadUsage, Graph::Bars)
+            ..Item::new(c, Metric::ThreadUsage, Graph::Bars)
         };
-        let text = |metric| Item {
+        let text = |c, metric| Item {
             shown: false,
-            ..Item::new(metric, Graph::None)
+            ..Item::new(c, metric, Graph::None)
         };
-        Self {
-            blocks: vec![
-                block(
-                    Kind::Frames,
-                    vec![
-                        fps,
-                        Item::new(Metric::FrameGeneration, Graph::None),
-                        Item::new(Metric::FrameTime, Graph::Bars),
-                        Item::new(Metric::Low1, Graph::None),
-                        Item::new(Metric::Low01, Graph::None),
-                    ],
-                ),
-                block(Kind::Cpu, vec![usage(), temperature(), threads]),
-                block(Kind::Gpu, vec![usage(), temperature(), memory()]),
-                block(Kind::Memory, vec![memory()]),
-                block(
-                    Kind::Program,
-                    vec![
-                        text(Metric::Executable),
-                        text(Metric::FileVersion),
-                        text(Metric::GraphicsApi),
-                    ],
-                ),
-                block(Kind::Spectrack, vec![text(Metric::FileVersion)]),
-            ],
-        }
+        let blocks = vec![
+            block(Kind::Frames, &|c| {
+                vec![
+                    fps(c),
+                    Item::new(c, Metric::FrameGeneration, Graph::None),
+                    Item::new(c, Metric::FrameTime, Graph::Bars),
+                    Item::new(c, Metric::Low1, Graph::None),
+                    Item::new(c, Metric::Low01, Graph::None),
+                ]
+            }),
+            block(Kind::Cpu, &|c| vec![usage(c), temperature(c), threads(c)]),
+            block(Kind::Gpu, &|c| vec![usage(c), temperature(c), memory(c)]),
+            block(Kind::Memory, &|c| vec![memory(c)]),
+            block(Kind::Program, &|c| {
+                vec![
+                    text(c, Metric::Executable),
+                    text(c, Metric::FileVersion),
+                    text(c, Metric::GraphicsApi),
+                ]
+            }),
+            block(Kind::Spectrack, &|c| vec![text(c, Metric::FileVersion)]),
+        ];
+        let detected = blocks.iter().filter_map(|b| b.component).collect();
+        Self { blocks, detected }
     }
 }
 
@@ -230,9 +274,13 @@ mod tests {
         let shown: Vec<(Kind, Metric)> = layout
             .blocks
             .iter()
-            .flat_map(|b| b.items.iter().map(|i| (b.component.kind, i.metric)))
+            .flat_map(|b| b.items.iter().map(|i| (i.component.kind, i.metric)))
             .collect();
-        let kinds: Vec<Kind> = layout.blocks.iter().map(|b| b.component.kind).collect();
+        let kinds: Vec<Kind> = layout
+            .blocks
+            .iter()
+            .map(|b| b.component.unwrap().kind)
+            .collect();
         assert_eq!(
             kinds,
             [
@@ -277,7 +325,7 @@ mod tests {
             index: 1,
         };
         layout.add_detected(&[Component::first(Kind::Gpu), second, second]);
-        let components: Vec<Component> = layout.blocks.iter().map(|b| b.component).collect();
+        let components: Vec<Component> = layout.blocks.iter().flat_map(|b| b.component).collect();
         let first = Component::first;
         assert_eq!(
             components,
@@ -291,16 +339,24 @@ mod tests {
                 first(Kind::Spectrack)
             ]
         );
-        // The new block starts from the defaults, not from the edited first GPU.
-        assert_eq!(layout.blocks[3].items, Layout::default().blocks[2].items);
+        // The new block starts from the defaults, not from the edited first
+        // GPU, and its items read the second GPU.
+        let mut defaults = Layout::default().blocks[2].items.clone();
+        defaults.iter_mut().for_each(|item| item.component = second);
+        assert_eq!(layout.blocks[3].items, defaults);
     }
 
     #[test]
     fn a_detected_component_with_no_block_of_its_kind_goes_last() {
         let mut layout = Layout::default();
-        layout.blocks.retain(|b| b.component.kind != Kind::Cpu);
+        layout
+            .blocks
+            .retain(|b| b.component != Some(Component::first(Kind::Cpu)));
         layout.add_detected(&[Component::first(Kind::Cpu)]);
-        assert_eq!(layout.blocks.last().unwrap().component.kind, Kind::Cpu);
+        assert_eq!(
+            layout.blocks.last().unwrap().component,
+            Some(Component::first(Kind::Cpu))
+        );
     }
 
     #[test]
@@ -328,5 +384,34 @@ mod tests {
         );
         assert_eq!(sizes(Metric::Usage), [Size::Normal]);
         assert!(!takes_label(Metric::Fps) && takes_label(Metric::Low1));
+    }
+
+    #[test]
+    fn a_category_is_offered_every_metric_it_lacks_even_of_deleted_blocks() {
+        let mut layout = Layout::default();
+        let second = Component {
+            kind: Kind::Gpu,
+            index: 1,
+        };
+        layout.add_detected(&[second]);
+        let cpu = Component::first(Kind::Cpu);
+        layout.blocks.push(Block {
+            component: None,
+            title: Title::Custom,
+            custom_title: "Temps".into(),
+            items: vec![Item::new(cpu, Metric::Temperature, Graph::None)],
+        });
+        layout.blocks.retain(|b| b.component.is_none());
+        let offered = layout.addable(0);
+        assert_eq!(offered.len(), 16 + 3 - 1);
+        assert!(offered.iter().all(|item| item.shown));
+        let has = |component, metric| {
+            offered
+                .iter()
+                .any(|i| i.component == component && i.metric == metric)
+        };
+        assert!(has(second, Metric::Memory));
+        assert!(has(cpu, Metric::ThreadUsage));
+        assert!(!has(cpu, Metric::Temperature));
     }
 }
