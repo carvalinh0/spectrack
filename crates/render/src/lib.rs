@@ -277,10 +277,16 @@ mod tests {
     }
 
     #[test]
-    fn embedded_fonts_have_the_characters_the_overlay_needs() {
+    fn embedded_fonts_have_the_characters_the_screens_need() {
+        // Every character of the user-facing text, plus what the code adds.
+        let locales = concat!(
+            include_str!("../../core/locales/en.json"),
+            include_str!("../../core/locales/pt-BR.json"),
+        );
+        let needed: String = locales.chars().filter(|ch| !ch.is_whitespace()).collect();
         let fonts = Fonts::embedded();
         for font in [&fonts.regular, &fonts.small] {
-            for ch in "Aa0%,.()ãçéõ°—/".chars() {
+            for ch in needed.chars().chain("0123456789°—[]".chars()) {
                 assert_ne!(font.glyph(ch), font.glyph('\u{10FFFF}'), "{ch}");
                 assert!(font.glyph(ch).iter().any(|row| *row != 0), "{ch}");
             }

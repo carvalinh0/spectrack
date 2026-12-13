@@ -5,7 +5,8 @@
 //! FPS and lows computed by `core` from sample frame times.
 
 use spectrack_core::frames::FrameWindow;
-use spectrack_core::i18n::{Language, Texts};
+use spectrack_core::i18n::Texts;
+use spectrack_core::settings::Settings;
 use spectrack_core::stats::Stats;
 use spectrack_core::theme::Theme;
 use spectrack_render::Fonts;
@@ -18,8 +19,9 @@ const SAMPLE_FRAMES: usize = 1900;
 
 fn main() -> std::io::Result<()> {
     let theme = Theme::default();
-    let texts = Texts::load(Language::PtBr);
-    let screen = spectrack_ui::overlay(&sample_stats(), &theme, &texts, "F10");
+    let settings = Settings::default();
+    let texts = Texts::load(settings.language);
+    let screen = spectrack_ui::overlay(&sample_stats(), &settings.sections, &theme, &texts, "F10");
     let background = theme.background;
     let background = [
         background.0,

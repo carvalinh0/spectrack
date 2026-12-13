@@ -6,5 +6,6 @@
 pub mod format;
 pub mod frames;
 pub mod i18n;
+pub mod settings;
 pub mod stats;
 pub mod theme;

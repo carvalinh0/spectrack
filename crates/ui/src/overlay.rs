@@ -8,6 +8,7 @@ use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
 use spectrack_core::format::{self, MISSING};
 use spectrack_core::i18n::Texts;
+use spectrack_core::settings::Sections;
 use spectrack_core::stats::Stats;
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::{LARGE_SCALE, Primitive, TextSize};
@@ -15,77 +16,95 @@ use spectrack_render::{LARGE_SCALE, Primitive, TextSize};
 /// Wide enough for the longest row, `VRAM  14.2 / 31.9 GB`, with room between
 /// label and values as in `infos.png`.
 const WIDTH: u16 = 30;
-const HEIGHT: u16 = 11;
 /// Right edge of the middle column (fps of the lows, usage percent).
 const MIDDLE_END: u16 = 20;
 const GRAPH_ROWS: u16 = 2;
 
-pub fn overlay(stats: &Stats, theme: &Theme, texts: &Texts, settings_key: &str) -> Screen {
-    let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
-    let mut primitives = Vec::new();
-    let fps_unit = format!(" {}", texts.get("overlay.fps"));
-    primitives.push(header(&mut buffer, stats, theme, texts));
-    primitives.push(Primitive::Graph {
-        area: Rect::new(0, 2, WIDTH, GRAPH_ROWS),
-        heights: graph_heights(&stats.frame_times_ms),
-        color: color(theme.graph),
-    });
-
-    let low_1 = texts.get("overlay.low_1");
-    low_row(&mut buffer, 4, low_1, stats.low_1_fps, &fps_unit, theme);
-    let low_01 = texts.get("overlay.low_01");
-    low_row(&mut buffer, 5, low_01, stats.low_01_fps, &fps_unit, theme);
-
-    let cpu = (stats.cpu_usage_pct, stats.cpu_temp_c);
-    let line = usage_row(
-        &mut buffer,
-        6,
-        texts.get("overlay.cpu"),
-        cpu,
-        theme.cpu,
-        theme,
-    );
-    primitives.push(line);
-    let gpu = (stats.gpu_usage_pct, stats.gpu_temp_c);
-    let line = usage_row(
-        &mut buffer,
-        7,
-        texts.get("overlay.gpu"),
-        gpu,
-        theme.gpu,
-        theme,
-    );
-    primitives.push(line);
-
-    let ram = format::fraction(stats.ram_used_gb, stats.ram_total_gb);
-    let segments = ram.map(|f| vec![(f, color(theme.ram))]).unwrap_or_default();
-    memory_row(
-        &mut buffer,
-        8,
-        texts.get("overlay.ram"),
-        (stats.ram_used_gb, stats.ram_total_gb),
-        theme,
-    );
-    primitives.push(line_under(8, segments, theme));
-    memory_row(
-        &mut buffer,
-        9,
-        texts.get("overlay.vram"),
-        (stats.vram_used_gb, stats.vram_total_gb),
-        theme,
-    );
-    primitives.push(line_under(9, vram_segments(stats, theme), theme));
-
+pub fn overlay(
+    stats: &Stats,
+    sections: &Sections,
+    theme: &Theme,
+    texts: &Texts,
+    settings_key: &str,
+) -> Screen {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, height(sections)));
+    let mut primitives = vec![header(&mut buffer, stats, theme, texts)];
+    let mut y = 2;
+    if sections.graph {
+        primitives.push(Primitive::Graph {
+            area: Rect::new(0, y, WIDTH, GRAPH_ROWS),
+            heights: graph_heights(&stats.frame_times_ms),
+            color: color(theme.graph),
+        });
+        y += GRAPH_ROWS;
+    }
+    if sections.lows {
+        let fps_unit = format!(" {}", texts.get("overlay.fps"));
+        let low_1 = texts.get("overlay.low_1");
+        low_row(&mut buffer, y, low_1, stats.low_1_fps, &fps_unit, theme);
+        let low_01 = texts.get("overlay.low_01");
+        low_row(
+            &mut buffer,
+            y + 1,
+            low_01,
+            stats.low_01_fps,
+            &fps_unit,
+            theme,
+        );
+        y += 2;
+    }
+    if sections.cpu {
+        let cpu = (stats.cpu_usage_pct, stats.cpu_temp_c);
+        let label = texts.get("overlay.cpu");
+        primitives.push(usage_row(&mut buffer, y, label, cpu, theme.cpu, theme));
+        y += 1;
+    }
+    if sections.gpu {
+        let gpu = (stats.gpu_usage_pct, stats.gpu_temp_c);
+        let label = texts.get("overlay.gpu");
+        primitives.push(usage_row(&mut buffer, y, label, gpu, theme.gpu, theme));
+        y += 1;
+    }
+    if sections.ram {
+        let ram = (stats.ram_used_gb, stats.ram_total_gb);
+        memory_row(&mut buffer, y, texts.get("overlay.ram"), ram, theme);
+        let fill = format::fraction(stats.ram_used_gb, stats.ram_total_gb);
+        let segments = fill
+            .map(|f| vec![(f, color(theme.ram))])
+            .unwrap_or_default();
+        primitives.push(line_under(y, segments, theme));
+        y += 1;
+    }
+    if sections.vram {
+        let vram = (stats.vram_used_gb, stats.vram_total_gb);
+        memory_row(&mut buffer, y, texts.get("overlay.vram"), vram, theme);
+        primitives.push(line_under(y, vram_segments(stats, theme), theme));
+        y += 1;
+    }
     let hint = texts
         .get("overlay.settings_hint")
         .replace("{key}", settings_key);
     primitives.push(Primitive::Text {
-        area: Rect::new(0, 10, WIDTH, 1),
+        area: Rect::new(0, y, WIDTH, 1),
         text: hint,
         color: color(theme.text),
         size: TextSize::Small,
     });
     Screen { buffer, primitives }
+}
+
+/// The FPS header, the rows of each shown section and the settings hint.
+fn height(sections: &Sections) -> u16 {
+    let rows = [
+        (sections.graph, GRAPH_ROWS),
+        (sections.lows, 2),
+        (sections.cpu, 1),
+        (sections.gpu, 1),
+        (sections.ram, 1),
+        (sections.vram, 1),
+    ];
+    let shown: u16 = rows.iter().filter(|(on, _)| *on).map(|(_, n)| n).sum();
+    2 + shown + 1
 }
 
 /// The large FPS number, then frame generation's fps in parentheses as in
@@ -245,6 +264,7 @@ fn line_under(y: u16, segments: Vec<(f32, Color)>, theme: &Theme) -> Primitive {
 mod tests {
     use super::*;
     use spectrack_core::i18n::Language;
+    use spectrack_core::settings::Settings;
 
     fn sample() -> Stats {
         Stats {
@@ -268,7 +288,13 @@ mod tests {
 
     fn screen(stats: &Stats) -> Screen {
         let texts = Texts::load(Language::PtBr);
-        overlay(stats, &Theme::default(), &texts, "F10")
+        overlay(
+            stats,
+            &Settings::default().sections,
+            &Theme::default(),
+            &texts,
+            "F10",
+        )
     }
 
     fn row(screen: &Screen, y: u16) -> String {
@@ -376,5 +402,34 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p, Primitive::Graph { heights, .. } if heights.is_empty()))
         );
+    }
+
+    #[test]
+    fn hidden_sections_leave_no_gap() {
+        let mut sections = Settings::default().sections;
+        sections.graph = false;
+        sections.lows = false;
+        sections.gpu = false;
+        let texts = Texts::load(Language::PtBr);
+        let screen = overlay(&sample(), &sections, &Theme::default(), &texts, "F10");
+        assert_eq!(screen.buffer.area.height, 6);
+        assert!(row(&screen, 2).starts_with("CPU"));
+        assert!(row(&screen, 3).starts_with("RAM"));
+        assert!(row(&screen, 4).starts_with("VRAM"));
+        assert!(
+            !screen
+                .primitives
+                .iter()
+                .any(|p| matches!(p, Primitive::Graph { .. }))
+        );
+        let hint_row = screen.primitives.iter().find_map(|p| match p {
+            Primitive::Text {
+                area,
+                size: TextSize::Small,
+                ..
+            } => Some(area.y),
+            _ => None,
+        });
+        assert_eq!(hint_row, Some(5));
     }
 }
