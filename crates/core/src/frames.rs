@@ -17,6 +17,16 @@ pub const CURRENT_MS: f64 = 1_000.0;
 const LOW_1_PER_MILLE: usize = 990;
 const LOW_01_PER_MILLE: usize = 999;
 
+/// How the 1% and 0.1% lows are taken from the slowest frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lows {
+    /// The frame at the 99th or 99.9th percentile of frame times.
+    Percentile,
+    /// The mean frame time of the slowest 1% or 0.1% of frames, as
+    /// Afterburner offers it.
+    AverageOfWorst,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FrameWindow {
     /// Oldest first.
@@ -48,7 +58,7 @@ impl FrameWindow {
         }
     }
 
-    pub fn summary(&self) -> FrameSummary {
+    pub fn summary(&self, lows: Lows) -> FrameSummary {
         if self.times_ms.is_empty() {
             return FrameSummary::default();
         }
@@ -58,8 +68,8 @@ impl FrameWindow {
         FrameSummary {
             fps: Some((count as f64 * 1000.0 / sum_ms) as f32),
             frame_time_ms: Some((sum_ms / count as f64) as f32),
-            low_1_fps: Some(1000.0 / percentile(&sorted, LOW_1_PER_MILLE)),
-            low_01_fps: Some(1000.0 / percentile(&sorted, LOW_01_PER_MILLE)),
+            low_1_fps: Some(1000.0 / low_ms(&sorted, LOW_1_PER_MILLE, lows)),
+            low_01_fps: Some(1000.0 / low_ms(&sorted, LOW_01_PER_MILLE, lows)),
         }
     }
 
@@ -85,6 +95,21 @@ impl FrameWindow {
     }
 }
 
+fn low_ms(sorted: &[f32], per_mille: usize, lows: Lows) -> f32 {
+    match lows {
+        Lows::Percentile => percentile(sorted, per_mille),
+        Lows::AverageOfWorst => average_of_worst(sorted, per_mille),
+    }
+}
+
+/// Mean time of the frames past the percentile, at least the slowest one.
+fn average_of_worst(sorted: &[f32], per_mille: usize) -> f32 {
+    let count = (sorted.len() * (1000 - per_mille)).div_ceil(1000).max(1);
+    let worst = &sorted[sorted.len() - count..];
+    let sum_ms: f64 = worst.iter().map(|time| f64::from(*time)).sum();
+    (sum_ms / count as f64) as f32
+}
+
 /// Nearest-rank percentile of frames sorted from fastest to slowest.
 fn percentile(sorted: &[f32], per_mille: usize) -> f32 {
     let rank = (sorted.len() * per_mille).div_ceil(1000);
@@ -105,12 +130,15 @@ mod tests {
 
     #[test]
     fn empty_window_has_no_values() {
-        assert_eq!(FrameWindow::default().summary(), FrameSummary::default());
+        assert_eq!(
+            FrameWindow::default().summary(Lows::Percentile),
+            FrameSummary::default()
+        );
     }
 
     #[test]
     fn steady_frames_give_the_same_fps_everywhere() {
-        let summary = window(&[(200, 20.0)]).summary();
+        let summary = window(&[(200, 20.0)]).summary(Lows::Percentile);
         assert_eq!(summary.fps, Some(50.0));
         assert_eq!(summary.frame_time_ms, Some(20.0));
         assert_eq!(summary.low_1_fps, Some(50.0));
@@ -118,17 +146,27 @@ mod tests {
     }
 
     #[test]
-    fn lows_are_percentiles_not_the_mean_of_the_slowest() {
+    fn percentile_lows_are_not_the_mean_of_the_slowest() {
         // 1000 frames: the 10 slowest are 9 of 20 ms and one of 50 ms. The
         // 99th percentile is still a 10 ms frame; a mean would give 23 ms.
-        let summary = window(&[(990, 10.0), (9, 20.0), (1, 50.0)]).summary();
+        let summary = window(&[(990, 10.0), (9, 20.0), (1, 50.0)]).summary(Lows::Percentile);
         assert_eq!(summary.low_1_fps, Some(100.0));
         assert_eq!(summary.low_01_fps, Some(50.0));
     }
 
     #[test]
+    fn average_lows_are_the_mean_time_of_the_slowest_frames() {
+        // The 10 slowest of 1000 frames average 23 ms; the slowest is 50 ms.
+        let summary = window(&[(990, 10.0), (9, 20.0), (1, 50.0)]).summary(Lows::AverageOfWorst);
+        assert_eq!(summary.low_1_fps, Some(1000.0 / 23.0));
+        assert_eq!(summary.low_01_fps, Some(20.0));
+        let few = window(&[(2, 10.0), (1, 40.0)]).summary(Lows::AverageOfWorst);
+        assert_eq!(few.low_01_fps, Some(25.0));
+    }
+
+    #[test]
     fn with_few_frames_the_lows_are_the_slowest_frame() {
-        let summary = window(&[(2, 10.0), (1, 40.0)]).summary();
+        let summary = window(&[(2, 10.0), (1, 40.0)]).summary(Lows::Percentile);
         assert_eq!(summary.low_1_fps, Some(25.0));
         assert_eq!(summary.low_01_fps, Some(25.0));
     }
@@ -136,13 +174,13 @@ mod tests {
     #[test]
     fn frames_older_than_the_window_leave_the_lows() {
         // One second of 100 ms frames, then a full window of 10 ms frames.
-        let summary = window(&[(10, 100.0), (3000, 10.0)]).summary();
+        let summary = window(&[(10, 100.0), (3000, 10.0)]).summary(Lows::Percentile);
         assert_eq!(summary.low_01_fps, Some(100.0));
     }
 
     #[test]
     fn fps_and_frame_time_follow_the_last_second() {
-        let summary = window(&[(1500, 20.0), (100, 10.0)]).summary();
+        let summary = window(&[(1500, 20.0), (100, 10.0)]).summary(Lows::Percentile);
         assert_eq!(summary.fps, Some(100.0));
         assert_eq!(summary.frame_time_ms, Some(10.0));
         assert_eq!(summary.low_1_fps, Some(50.0));

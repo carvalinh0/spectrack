@@ -12,6 +12,7 @@ use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
 use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
+use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Kind, Metric, Snapshot, Support};
 use spectrack_core::settings::{Setting, Settings};
@@ -48,6 +49,7 @@ impl Tab {
                 Row::Setting(Setting::UpdateInterval),
                 Row::Setting(Setting::WindowOpacity),
                 Row::Setting(Setting::ContentOpacity),
+                Row::Setting(Setting::Lows),
             ],
             Tab::Stats => layout
                 .blocks
@@ -514,6 +516,7 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::UpdateInterval => "setting.update_interval",
         Setting::WindowOpacity => "setting.window_opacity",
         Setting::ContentOpacity => "setting.content_opacity",
+        Setting::Lows => "setting.lows",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
         Setting::Size { .. } => "page.size",
@@ -582,6 +585,7 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::UpdateInterval => "setting.update_interval.description",
         Setting::WindowOpacity => "setting.window_opacity.description",
         Setting::ContentOpacity => "setting.content_opacity.description",
+        Setting::Lows => "setting.lows.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
         Setting::Size { .. } => "description.size",
@@ -633,6 +637,10 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
             None => "value.theme".to_string(),
         },
         Setting::ContentOpacity => return format!("{}%", settings.content_opacity),
+        Setting::Lows => match settings.lows {
+            Lows::Percentile => "lows.percentile".to_string(),
+            Lows::AverageOfWorst => "lows.average_of_worst".to_string(),
+        },
         Setting::Shown { block, item } => return on_off(item_of(layout, block, item).shown, texts),
         Setting::Graph { block, item } => graph_key(item_of(layout, block, item).graph),
         Setting::Size { block, item } => size_key(item_of(layout, block, item).size),
@@ -783,10 +791,10 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
-        press(&mut menu, &mut settings, &[Input::Down; 5]);
-        assert_eq!((menu.tab, menu.row), (0, 3));
+        press(&mut menu, &mut settings, &[Input::Down; 6]);
+        assert_eq!((menu.tab, menu.row), (0, 4));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 3));
+        assert_eq!((menu.tab, menu.row), (0, 4));
         press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
         assert_eq!((menu.tab, menu.row), (1, 0));
         assert_eq!(settings, Settings::default());
@@ -846,7 +854,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics"));
-        assert!(row(&screen, 1).ends_with("1/4"));
+        assert!(row(&screen, 1).ends_with("1/5"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
@@ -854,6 +862,18 @@ mod tests {
         let selection = color(theme.selection);
         assert_eq!(screen.buffer[(0, 2)].bg, selection);
         assert_ne!(screen.buffer[(0, 3)].bg, selection);
+    }
+
+    #[test]
+    fn general_tab_offers_how_lows_are_taken() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 6).starts_with("  Lows"));
+        assert!(row(&screen, 6).ends_with("percentile"));
+        press(&mut menu, &mut settings, &[Input::Down; 4]);
+        press(&mut menu, &mut settings, &[Input::Enter]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 6).ends_with("average of worst"));
     }
 
     #[test]
