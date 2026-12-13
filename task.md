@@ -5,7 +5,7 @@
 
 ## Para quem continuar
 
-Estado em 2026-12-13: passo 0 feito (`AGENTS.md` adaptado, repositório criado no GitHub com o primeiro commit). Nenhum código escrito. Próximo passo: passo 1. Responder ao usuário em português. Máquina de teste: Windows 11 Pro, Ryzen 7 9800X3D, RTX 4070 SUPER; edição pelo WSL2.
+Estado em 2026-12-13: passo 0 feito (`AGENTS.md` adaptado, repositório criado no GitHub com o primeiro commit). Passo 1 na branch `feat/step-1-environment`: Rust 1.100.0 (fixado em `rust-toolchain.toml`) e MSVC Build Tools 2022 já instalados; workspace com os oito crates vazios (pacotes `spectrack-*`, porque `core` colide com o crate `core` do Rust); CI em `windows-latest` com fmt, clippy (complexidade cognitiva ≤ 10 em `clippy.toml`) e testes. O repositório está em `D:\spectrack`, disco Windows, então não é preciso `CARGO_TARGET_DIR`. Próximo passo: passo 2. Responder ao usuário em português. Máquina de teste: Windows 11 Pro, Ryzen 7 9800X3D, RTX 4070 SUPER; edição pelo WSL2.
 
 ## Pedido original
 - Programa como HWiNFO ou Afterburner, mais simples, em TUI (ratatui + backend de terminal próprio).
