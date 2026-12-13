@@ -106,6 +106,14 @@ impl App for Spectrack {
                 let (column, row) = self.cell_at(x, y);
                 Input::Hover { column, row }
             }
+            Event::Wheel { notches, x, y } => {
+                let (column, row) = self.cell_at(x, y);
+                Input::Wheel {
+                    notches,
+                    column,
+                    row,
+                }
+            }
         };
         let texts = self.texts();
         let Some(menu) = &mut self.menu else {

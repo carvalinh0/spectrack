@@ -8,9 +8,9 @@
 use crate::layered_window;
 use std::io;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -23,9 +23,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
     HTCAPTION, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DESTROY,
-    WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCHITTEST,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE, WM_APP, WM_CHAR,
+    WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 /// Keeps the overlay off the monitor's outermost pixels when it snaps.
@@ -83,6 +84,9 @@ pub enum Event {
     Click { x: u32, y: u32 },
     /// The pointer moved over the menu, in the same pixels as `Click`.
     Hover { x: u32, y: u32 },
+    /// Whole wheel notches with the pointer at this point of the menu, in
+    /// the same pixels as `Click`; positive scrolls down.
+    Wheel { notches: i16, x: u32, y: u32 },
 }
 
 pub trait App {
@@ -123,6 +127,7 @@ pub fn run(app: &mut dyn App, menu_key: u16) -> io::Result<()> {
         scale,
         menu_open: false,
         game: null_mut(),
+        wheel: 0,
     };
     let result = windows.run(app);
     // SAFETY: plain call for the hotkey registered above.
@@ -137,6 +142,8 @@ struct Windows {
     menu_open: bool,
     /// The window that had the focus before the menu took it.
     game: HWND,
+    /// Wheel delta short of a whole notch, see `wheel_notches`.
+    wheel: i32,
 }
 
 impl Windows {
@@ -168,7 +175,7 @@ impl Windows {
 
     /// Hotkeys, keys, clicks and pointer moves for the app; everything else goes to the
     /// window procedures.
-    fn event(&self, message: &MSG) -> Option<Event> {
+    fn event(&mut self, message: &MSG) -> Option<Event> {
         match message.message {
             WM_HOTKEY => Some(Event::MenuKey),
             WM_KEYDOWN if message.hwnd == self.menu => {
@@ -193,8 +200,25 @@ impl Windows {
                     y: y / self.scale,
                 })
             }
+            WM_MOUSEWHEEL if message.hwnd == self.menu => self.wheel(message),
             _ => None,
         }
+    }
+
+    /// The wheel message carries the pointer in screen pixels, unlike the
+    /// click and move messages.
+    fn wheel(&mut self, message: &MSG) -> Option<Event> {
+        let delta = (message.wParam >> 16) as u16 as i16;
+        let notches = wheel_notches(&mut self.wheel, delta);
+        let (x, y) = signed_point(message.lParam);
+        let mut point = POINT { x, y };
+        // SAFETY: `point` is a local the call writes back to.
+        unsafe { ScreenToClient(self.menu, &mut point) };
+        (notches != 0).then(|| Event::Wheel {
+            notches,
+            x: point.x.max(0) as u32 / self.scale,
+            y: point.y.max(0) as u32 / self.scale,
+        })
     }
 
     fn show(&mut self, frame: Frame) -> io::Result<()> {
@@ -275,9 +299,26 @@ fn key(code: WPARAM, shift: bool) -> Option<Key> {
 /// The signed client coordinates packed in a mouse message, clamped to the
 /// window.
 fn client_point(lparam: LPARAM) -> (u32, u32) {
+    let (x, y) = signed_point(lparam);
+    (x.max(0) as u32, y.max(0) as u32)
+}
+
+/// Screen points left of or above the main monitor are negative.
+fn signed_point(lparam: LPARAM) -> (i32, i32) {
     let x = (lparam & 0xFFFF) as u16 as i16;
     let y = ((lparam >> 16) & 0xFFFF) as u16 as i16;
-    (x.max(0) as u32, y.max(0) as u32)
+    (x.into(), y.into())
+}
+
+/// A fine-grained wheel sends parts of a notch; they are kept in `pending`
+/// until they add up to one. Windows counts away from the user as positive,
+/// which scrolls up, so the sign is turned.
+fn wheel_notches(pending: &mut i32, delta: i16) -> i16 {
+    let notch = WHEEL_DELTA as i32;
+    *pending += i32::from(delta);
+    let notches = *pending / notch;
+    *pending -= notches * notch;
+    -(notches as i16)
 }
 
 /// Integer upscaling keeps the bitmap font sharp: 2x from 200%, 3x from
@@ -476,5 +517,16 @@ mod tests {
     fn clicks_are_signed_and_clamped() {
         assert_eq!(client_point(0x0020_0010), (16, 32));
         assert_eq!(client_point(0xFFFF_0005), (5, 0));
+    }
+
+    #[test]
+    fn wheel_parts_add_up_to_notches_that_scroll_down_when_pulled() {
+        let mut pending = 0;
+        assert_eq!(wheel_notches(&mut pending, 120), -1);
+        assert_eq!(wheel_notches(&mut pending, -240), 2);
+        assert_eq!(wheel_notches(&mut pending, 40), 0);
+        assert_eq!(wheel_notches(&mut pending, 40), 0);
+        assert_eq!(wheel_notches(&mut pending, 40), -1);
+        assert_eq!(pending, 0);
     }
 }
