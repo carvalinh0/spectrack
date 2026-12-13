@@ -51,6 +51,7 @@
   "menu.footer.stats": "Cima/Baixo  Shift+Cima/Baixo mover  Enter abrir  Esc fechar  {key} ocultar",
   "menu.footer.page": "Cima/Baixo   Enter alterar   Esc voltar   {key} ocultar",
   "menu.footer.edit": "Digite o texto   Enter confirmar   Esc cancelar",
+  "menu.footer.choose": "Esq/Dir escolher   Enter confirmar   Esc cancelar",
   "block.frames": "Quadros",
   "block.cpu": "CPU",
   "block.gpu": "GPU",

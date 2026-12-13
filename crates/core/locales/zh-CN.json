@@ -51,6 +51,7 @@
   "menu.footer.stats": "上/下   Shift+上/下 移动   Enter 打开   Esc 关闭   {key} 隐藏",
   "menu.footer.page": "上/下   Enter 更改   Esc 返回   {key} 隐藏",
   "menu.footer.edit": "输入文字   Enter 确认   Esc 取消",
+  "menu.footer.choose": "左/右 选择   Enter 确认   Esc 取消",
   "block.frames": "帧",
   "block.cpu": "CPU",
   "block.gpu": "GPU",

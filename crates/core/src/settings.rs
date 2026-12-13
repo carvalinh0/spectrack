@@ -105,39 +105,41 @@ impl Settings {
         alpha_of_percent(self.graph_opacity)
     }
 
-    /// Moves `setting` to its next choice, back to the first after the last.
-    pub fn cycle(&mut self, setting: Setting) {
+    /// Moves `setting` to its next choice, or with `forward` false to the one
+    /// before; past either end it wraps around.
+    pub fn step(&mut self, setting: Setting, forward: bool) {
         match setting {
-            Setting::Language => self.language = next(&LANGUAGES, self.language),
+            Setting::Language => self.language = step(&LANGUAGES, self.language, forward),
             Setting::UpdateInterval => {
-                self.update_interval_ms = next(&UPDATE_INTERVALS_MS, self.update_interval_ms);
+                self.update_interval_ms =
+                    step(&UPDATE_INTERVALS_MS, self.update_interval_ms, forward);
             }
             Setting::WindowOpacity => {
-                self.window_opacity = next(&WINDOW_OPACITIES, self.window_opacity);
+                self.window_opacity = step(&WINDOW_OPACITIES, self.window_opacity, forward);
             }
             Setting::TextOpacity => {
-                self.text_opacity = next(&CONTENT_OPACITIES, self.text_opacity);
+                self.text_opacity = step(&CONTENT_OPACITIES, self.text_opacity, forward);
             }
             Setting::GraphOpacity => {
-                self.graph_opacity = next(&CONTENT_OPACITIES, self.graph_opacity);
+                self.graph_opacity = step(&CONTENT_OPACITIES, self.graph_opacity, forward);
             }
-            Setting::Lows => self.lows = next(&LOWS, self.lows),
+            Setting::Lows => self.lows = step(&LOWS, self.lows, forward),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
             Setting::Graph { block, item } => {
                 let item = self.item(block, item);
-                item.graph = next(display::graphs(item.metric), item.graph);
+                item.graph = step(display::graphs(item.metric), item.graph, forward);
             }
             Setting::Size { block, item } => {
                 let item = self.item(block, item);
-                item.size = next(display::sizes(item.metric), item.size);
+                item.size = step(display::sizes(item.metric), item.size, forward);
             }
             Setting::Color { block, item } => {
                 let item = self.item(block, item);
-                item.color = next(&color_choices(), item.color);
+                item.color = step(&color_choices(), item.color, forward);
             }
             Setting::Title { block } => {
                 let block = &mut self.layout.blocks[block];
-                block.title = next(&TITLES, block.title);
+                block.title = step(&TITLES, block.title, forward);
             }
         }
     }
@@ -199,13 +201,16 @@ fn neighbour(index: usize, up: bool, len: usize) -> usize {
     }
 }
 
-/// The choice after `current`; the first when `current` is the last.
-fn next<T: Copy + PartialEq>(choices: &[T], current: T) -> T {
-    let index = choices
-        .iter()
-        .position(|c| *c == current)
-        .map_or(0, |i| i + 1);
-    choices[index % choices.len()]
+/// The choice after `current`, or before it when not `forward`, wrapping at
+/// the ends. A `current` not among the choices gives the first.
+fn step<T: Copy + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
+    let len = choices.len();
+    let index = match choices.iter().position(|c| *c == current) {
+        None => 0,
+        Some(i) if forward => (i + 1) % len,
+        Some(i) => (i + len - 1) % len,
+    };
+    choices[index]
 }
 
 #[cfg(test)]
@@ -220,16 +225,16 @@ mod tests {
         let mut settings = Settings::default();
         let theme = Theme::default();
         assert_eq!(settings.window_alpha(&theme), theme.background_alpha);
-        settings.cycle(Setting::WindowOpacity);
+        settings.step(Setting::WindowOpacity, true);
         assert_eq!(settings.window_alpha(&theme), 255);
-        settings.cycle(Setting::WindowOpacity);
+        settings.step(Setting::WindowOpacity, true);
         assert_eq!(settings.window_opacity, Some(90));
         assert_eq!(settings.window_alpha(&theme), 230);
         for _ in 2..WINDOW_OPACITIES.len() - 1 {
-            settings.cycle(Setting::WindowOpacity);
+            settings.step(Setting::WindowOpacity, true);
         }
         assert_eq!(settings.window_alpha(&theme), 0);
-        settings.cycle(Setting::WindowOpacity);
+        settings.step(Setting::WindowOpacity, true);
         assert_eq!(settings.window_opacity, None);
     }
 
@@ -237,9 +242,9 @@ mod tests {
     fn lows_start_as_percentiles_and_cycle_to_the_average() {
         let mut settings = Settings::default();
         assert_eq!(settings.lows, Lows::Percentile);
-        settings.cycle(Setting::Lows);
+        settings.step(Setting::Lows, true);
         assert_eq!(settings.lows, Lows::AverageOfWorst);
-        settings.cycle(Setting::Lows);
+        settings.step(Setting::Lows, true);
         assert_eq!(settings.lows, Lows::Percentile);
     }
 
@@ -247,15 +252,15 @@ mod tests {
     fn text_and_graph_opacities_cycle_apart_down_to_a_readable_floor() {
         let mut settings = Settings::default();
         assert_eq!((settings.text_alpha(), settings.graph_alpha()), (255, 255));
-        settings.cycle(Setting::TextOpacity);
+        settings.step(Setting::TextOpacity, true);
         assert_eq!((settings.text_opacity, settings.graph_opacity), (90, 100));
         assert_eq!(settings.text_alpha(), 230);
-        settings.cycle(Setting::GraphOpacity);
-        settings.cycle(Setting::GraphOpacity);
+        settings.step(Setting::GraphOpacity, true);
+        settings.step(Setting::GraphOpacity, true);
         assert_eq!((settings.text_opacity, settings.graph_opacity), (90, 80));
         assert_eq!(settings.graph_alpha(), 204);
         for _ in 1..CONTENT_OPACITIES.len() {
-            settings.cycle(Setting::TextOpacity);
+            settings.step(Setting::TextOpacity, true);
         }
         assert_eq!(settings.text_opacity, 100);
         assert!(CONTENT_OPACITIES.iter().all(|percent| *percent >= 20));
@@ -266,7 +271,7 @@ mod tests {
         let mut settings = Settings::default();
         let languages: Vec<Option<Language>> = (0..5)
             .map(|_| {
-                settings.cycle(Setting::Language);
+                settings.step(Setting::Language, true);
                 settings.language
             })
             .collect();
@@ -282,7 +287,7 @@ mod tests {
 
         let intervals: Vec<u32> = (0..3)
             .map(|_| {
-                settings.cycle(Setting::UpdateInterval);
+                settings.step(Setting::UpdateInterval, true);
                 settings.update_interval_ms
             })
             .collect();
@@ -290,10 +295,24 @@ mod tests {
     }
 
     #[test]
+    fn stepping_back_goes_the_other_way_and_wraps_too() {
+        let mut settings = Settings::default();
+        settings.step(Setting::Language, false);
+        assert_eq!(settings.language, LANGUAGES[LANGUAGES.len() - 1]);
+        settings.step(Setting::Language, true);
+        assert_eq!(settings.language, None);
+        settings.step(Setting::UpdateInterval, false);
+        assert_eq!(settings.update_interval_ms, 250);
+        let shown = Setting::Shown { block: 1, item: 0 };
+        settings.step(shown, false);
+        assert!(!settings.layout.blocks[1].items[0].shown);
+    }
+
+    #[test]
     fn an_item_toggles_alone() {
         let mut settings = Settings::default();
         let gpu_temperature = Setting::Shown { block: 2, item: 1 };
-        settings.cycle(gpu_temperature);
+        settings.step(gpu_temperature, true);
         let default = Settings::default();
         let changed = settings
             .layout
@@ -305,7 +324,7 @@ mod tests {
             .count();
         assert_eq!(changed, 1);
         assert!(!settings.layout.blocks[2].items[1].shown);
-        settings.cycle(gpu_temperature);
+        settings.step(gpu_temperature, true);
         assert_eq!(settings.layout, Settings::default().layout);
     }
 
@@ -316,7 +335,7 @@ mod tests {
         let gpu_usage = |s: &Settings| s.layout.blocks[block].items[item].clone();
         let graphs: Vec<Graph> = (0..5)
             .map(|_| {
-                settings.cycle(Setting::Graph { block, item });
+                settings.step(Setting::Graph { block, item }, true);
                 gpu_usage(&settings).graph
             })
             .collect();
@@ -330,19 +349,19 @@ mod tests {
                 Graph::UsageLine
             ]
         );
-        settings.cycle(Setting::Size { block, item });
+        settings.step(Setting::Size { block, item }, true);
         assert_eq!(gpu_usage(&settings).size, Size::Normal);
-        settings.cycle(Setting::Size { block: 0, item: 0 });
+        settings.step(Setting::Size { block: 0, item: 0 }, true);
         assert_eq!(settings.layout.blocks[0].items[0].size, Size::Normal);
         let colors: Vec<Option<Rgb>> = (0..=COLORS.len())
             .map(|_| {
-                settings.cycle(Setting::Color { block, item });
+                settings.step(Setting::Color { block, item }, true);
                 gpu_usage(&settings).color
             })
             .collect();
         assert_eq!(colors[0], Some(COLORS[0].1));
         assert_eq!(colors[COLORS.len()], None);
-        settings.cycle(Setting::Title { block });
+        settings.step(Setting::Title { block }, true);
         assert_eq!(settings.layout.blocks[block].title, Title::Name);
     }
 
@@ -390,13 +409,13 @@ mod tests {
         settings.set_custom_title(2, "GPU1");
         assert_eq!(settings.layout.blocks[2].title, Title::Custom);
         for _ in TITLES {
-            settings.cycle(Setting::Title { block: 2 });
+            settings.step(Setting::Title { block: 2 }, true);
         }
         assert_eq!(settings.layout.blocks[2].title, Title::Custom);
         assert_eq!(settings.layout.blocks[2].custom_title, "GPU1");
         settings.set_custom_title(2, "");
         assert_eq!(settings.layout.blocks[2].title, Title::Short);
-        settings.cycle(Setting::Title { block: 3 });
+        settings.step(Setting::Title { block: 3 }, true);
         settings.set_custom_title(3, "");
         assert_eq!(settings.layout.blocks[3].title, Title::Name);
     }
