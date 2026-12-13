@@ -97,7 +97,7 @@
   "support.needs_admin.description": "以管理员身份运行 Spectrack 才能读取此指标。",
   "support.needs_pawnio.description": "需要以管理员身份运行 Spectrack 并安装 PawnIO 驱动。",
   "description.block": "Enter 打开区块标题和删除。Shift+上/下 移动区块。",
-  "description.frames": "Enter 打开删除。Shift+上/下 移动区块。",
+  "description.frames": "Enter 打开删除此区块的选项。Shift+上/下 移动区块。",
   "description.item": "Enter 打开此指标的选项。Shift+上/下 在区块内移动它。",
   "description.graph": "无图表、行下方的线、文字后方的条，或近期数值的图表。",
   "description.size": "FPS 数字的大小。",

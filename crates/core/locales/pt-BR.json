@@ -97,7 +97,7 @@
   "support.needs_admin.description": "Execute o Spectrack como administrador para ler esta métrica.",
   "support.needs_pawnio.description": "Requer o Spectrack como administrador e o driver PawnIO instalado.",
   "description.block": "Enter abre o título do bloco e Apagar. Shift+Cima/Baixo move o bloco.",
-  "description.frames": "Enter abre Apagar. Shift+Cima/Baixo move o bloco.",
+  "description.frames": "Enter abre a opção de apagar o bloco. Shift+Cima/Baixo move o bloco.",
   "description.item": "Enter abre as opções desta métrica. Shift+Cima/Baixo a move no bloco.",
   "description.graph": "Nenhum, linha sob o texto, barra atrás dele ou gráfico ao longo do tempo.",
   "description.size": "Tamanho do número de FPS.",
