@@ -1,0 +1,179 @@
+# Releases through a release PR, as in the maintainer's spacejunk project, with the
+# calendar versions of AGENTS.md §9: YEAR.MINOR.PATCH, tagged v2026.49.3.
+#
+# On every push to main:
+#   1. CI runs (ci.yml).
+#   2. `plan` reads the version in Cargo.toml. If it has no tag yet, the release PR was
+#      just merged and `release` publishes it. Otherwise it picks the next version from
+#      the commit subjects since the last tag (.github/scripts/next-version.sh): a feat
+#      or a breaking change bumps MINOR, a fix bumps PATCH, a new year starts both over;
+#      docs, ci and chore alone release nothing.
+#   3. `release-pr` writes that version and its CHANGELOG.md section on the branch
+#      release/next and opens or updates the PR "chore(release): vX". It gathers every
+#      commit pushed to main until it is merged, so the maintainer decides when to
+#      release.
+#   4. `package` builds the zip from release/next and keeps it as a workflow artifact,
+#      linked from the PR, to try before approving.
+#   5. Merging the PR (any merge method) brings the new version to main: `release` tags
+#      that commit and publishes the GitHub Release with the zip and its .sha256.
+#
+# Commit subjects must follow Conventional Commits (feat:, fix:, docs:...); with squash
+# merges the PR title becomes the subject.
+#
+# The release targets the commit that started the run: GitHub refuses a release made
+# with GITHUB_TOKEN when its tag points to a commit whose workflow files differ from
+# main's (found in the maintainer's leaf project).
+#
+# A PR opened with GITHUB_TOKEN does not trigger ci.yml. The release PR only changes the
+# version and the changelog, and `package` builds it.
+#
+# Required setting: Settings > Actions > General > "Allow GitHub Actions to create and
+# approve pull requests".
+#
+# Third-party actions are pinned to commit SHAs (tag in the comment): they run with
+# write access.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Pushes to main are handled one after another, so each run sees the tag or the release
+# branch the previous one left.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  plan:
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      next: ${{ steps.plan.outputs.next }}
+      last: ${{ steps.plan.outputs.last }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: |
+          current=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          last=$(git describe --tags --abbrev=0 --match 'v20*' 2>/dev/null || true)
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+          if [ "$current" != 0.0.0 ] && ! git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
+            echo "The release PR was merged: releasing v$current"
+            echo "release=$current" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          next=$(git log --format=%s "${last:+$last..}HEAD" | bash .github/scripts/next-version.sh "$last" "$(date -u +%Y)")
+          echo "Next version: ${next:-none, no feat or fix} (last tag: ${last:-none})"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: plan
+    if: needs.plan.outputs.release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.release }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - shell: pwsh
+        run: ./.github/scripts/package.ps1 -Version $env:VERSION
+      - name: Publish the release
+        shell: bash
+        # gh creates the tag on this commit.
+        run: |
+          # This release's section of CHANGELOG.md, written by the release PR.
+          awk -v head="## v$VERSION (" 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          name="spectrack-v$VERSION-x86_64-pc-windows-msvc.zip"
+          gh release create "v$VERSION" "$name" "$name.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "Spectrack v$VERSION" \
+            --notes-file notes.md
+
+  release-pr:
+    needs: plan
+    if: needs.plan.outputs.next
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      NEXT: ${{ needs.plan.outputs.next }}
+      LAST: ${{ needs.plan.outputs.last }}
+      BRANCH: release/next
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Write the version and the changelog
+        run: |
+          sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$NEXT\"/" Cargo.toml
+          grep -q "^version = \"$NEXT\"" Cargo.toml
+          cargo update --workspace
+          git log --format=%s "${LAST:+$LAST..}HEAD" | bash .github/scripts/release-notes.sh "$NEXT" "$(date -u +%F)" > notes.md
+          {
+            echo "# Changelog"
+            echo
+            cat notes.md
+            if [ -f CHANGELOG.md ]; then
+              echo
+              tail -n +3 CHANGELOG.md
+            fi
+          } > CHANGELOG.new
+          mv CHANGELOG.new CHANGELOG.md
+      - name: Push release/next and open or update the PR
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "chore(release): v$NEXT"
+          git push --force origin "$BRANCH"
+          {
+            echo "Merging this releases **v$NEXT**: the merge commit is tagged and the GitHub Release is published with the Windows zip."
+            echo
+            echo "Try the zip first: artifact \`spectrack-v$NEXT\` of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            cat notes.md
+          } > body.md
+          title="chore(release): v$NEXT"
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --title "$title" --body-file body.md
+          else
+            gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md
+          fi
+
+  package:
+    needs: [plan, release-pr]
+    runs-on: windows-latest
+    env:
+      NEXT: ${{ needs.plan.outputs.next }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: release/next
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - shell: pwsh
+        run: ./.github/scripts/package.ps1 -Version $env:NEXT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: spectrack-v${{ needs.plan.outputs.next }}
+          path: spectrack-v*.zip*
+          if-no-files-found: error
