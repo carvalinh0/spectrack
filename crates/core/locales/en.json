@@ -51,6 +51,7 @@
   "menu.footer.stats": "Up/Down   Shift+Up/Down move   Enter open   Esc close   {key} hide",
   "menu.footer.page": "Up/Down   Enter change   Esc back   {key} hide",
   "menu.footer.edit": "Type the text   Enter confirm   Esc cancel",
+  "menu.footer.choose": "Left/Right choose   Enter confirm   Esc cancel",
   "block.frames": "Frames",
   "block.cpu": "CPU",
   "block.gpu": "GPU",

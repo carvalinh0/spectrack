@@ -129,21 +129,22 @@ pub enum Action {
     Close,
 }
 
-/// Which tab and row are selected, the page open over the list, and the
-/// text being typed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Which tab and row are selected, the page open over the list, the text
+/// being typed, and the settings from before the open choice.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Menu {
     tab: usize,
     row: usize,
     page: Option<Page>,
     editing: Option<String>,
+    choosing: Option<Box<Settings>>,
 }
 
 impl Menu {
     /// Up and Down move between rows, Left and Right between tabs, both
     /// stopping at the ends; Enter acts on the selected row and Esc goes back
     /// one level. A click selects a tab or a row, and a click on the selected
-    /// row acts on it.
+    /// row acts on it. Enter on a setting opens it as a choice: see `choose`.
     pub fn handle(
         &mut self,
         input: Input,
@@ -153,6 +154,9 @@ impl Menu {
     ) -> Action {
         if self.editing.is_some() {
             self.type_text(input, settings);
+            return Action::Stay;
+        }
+        if self.choosing.is_some() && self.choose(input, settings, snapshot, texts) {
             return Action::Stay;
         }
         match input {
@@ -271,6 +275,10 @@ impl Menu {
             );
             let (value, rgb) = match (&self.editing, selected) {
                 (Some(text), true) => (format!("{text}_"), theme.value),
+                (None, true) if self.choosing.is_some() => {
+                    let shown = value(*row, settings, snapshot, texts);
+                    (format!("< {shown} >"), theme.value)
+                }
                 _ if support(*row, layout, snapshot) != Support::Yes => {
                     (value(*row, settings, snapshot, texts), theme.text)
                 }
@@ -316,10 +324,54 @@ impl Menu {
         }
     }
 
+    /// While a choice is open, Left and Right step it and the change shows at
+    /// once; Enter keeps it and Esc puts back the value from before. A click
+    /// on its `<` or `>` steps it, elsewhere on its row keeps it, and on
+    /// another row keeps it and goes on as a usual click. Returns whether
+    /// `input` was used up.
+    fn choose(
+        &mut self,
+        input: Input,
+        settings: &mut Settings,
+        snapshot: &Snapshot,
+        texts: &Texts,
+    ) -> bool {
+        let Row::Setting(setting) = self.selected(&settings.layout) else {
+            return false;
+        };
+        let forward = match input {
+            Input::Left => false,
+            Input::Right => true,
+            Input::Escape => {
+                if let Some(before) = self.choosing.take() {
+                    *settings = *before;
+                }
+                return true;
+            }
+            Input::Click { column, row } if row == self.selected_y() => {
+                let shown = value(Row::Setting(setting), settings, snapshot, texts);
+                match arrow_at(column, &shown) {
+                    Some(forward) => forward,
+                    None => return self.choosing.take().is_some(),
+                }
+            }
+            Input::Click { .. } => return self.choosing.take().is_none(),
+            Input::Enter => return self.choosing.take().is_some(),
+            _ => return true,
+        };
+        settings.step(setting, forward);
+        true
+    }
+
+    /// Where the selected row is drawn.
+    fn selected_y(&self) -> u16 {
+        ROWS_TOP + (self.position() - self.top()) as u16
+    }
+
     fn activate(&mut self, settings: &mut Settings, snapshot: &Snapshot) {
         let layout = &settings.layout;
         match self.selected(layout) {
-            Row::Setting(setting) => settings.cycle(setting),
+            Row::Setting(_) => self.choosing = Some(Box::new(settings.clone())),
             row @ Row::Open(target) => {
                 let readable = support(row, layout, snapshot) == Support::Yes;
                 if readable && !page_rows(target, layout).is_empty() {
@@ -417,6 +469,7 @@ impl Menu {
     fn footer_key(&self) -> &'static str {
         match (&self.editing, self.page, TABS[self.tab]) {
             (Some(_), ..) => "menu.footer.edit",
+            _ if self.choosing.is_some() => "menu.footer.choose",
             (None, Some(_), _) => "menu.footer.page",
             (None, None, Tab::Stats) => "menu.footer.stats",
             (None, None, Tab::General) => "menu.footer",
@@ -535,6 +588,16 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::Size { .. } => "page.size",
         Setting::Color { .. } => "page.color",
         Setting::Title { .. } => "page.title",
+    }
+}
+
+/// Whether a click at `column` hits the `<` (false: step back) or the `>`
+/// (true) of `"< {shown} >"` drawn at `VALUE_X`.
+fn arrow_at(column: u16, shown: &str) -> Option<bool> {
+    match column.checked_sub(VALUE_X)? {
+        0 => Some(false),
+        offset if offset == width(shown) + 3 => Some(true),
+        _ => None,
     }
 }
 
@@ -840,15 +903,26 @@ mod tests {
     #[test]
     fn enter_changes_the_selected_setting_and_esc_closes() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
-        press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Down, Input::Enter, Input::Right, Input::Enter],
+        );
         assert_eq!(settings.update_interval_ms, 500);
         assert_eq!(settings.language, None);
         press(
             &mut menu,
             &mut settings,
-            &[Input::Down, Input::Enter, Input::Down],
+            &[
+                Input::Down,
+                Input::Enter,
+                Input::Right,
+                Input::Enter,
+                Input::Down,
+            ],
         );
-        press(&mut menu, &mut settings, &[Input::Enter, Input::Enter]);
+        let twice_right = [Input::Enter, Input::Right, Input::Right, Input::Enter];
+        press(&mut menu, &mut settings, &twice_right);
         assert_eq!(
             (settings.window_opacity, settings.text_opacity),
             (Some(100), 80)
@@ -857,6 +931,50 @@ mod tests {
         assert!(row(&screen, 4).ends_with("100%"));
         let action = press(&mut menu, &mut settings, &[Input::Escape]);
         assert_eq!(action, Action::Close);
+    }
+
+    #[test]
+    fn enter_opens_a_choice_that_arrows_change_and_enter_keeps() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
+        assert_eq!(settings.update_interval_ms, 1000);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 3).ends_with("< 1000 ms >"));
+        assert!(row(&screen, FOOTER_Y).starts_with(" Left/Right choose"));
+        press(&mut menu, &mut settings, &[Input::Right]);
+        assert_eq!((settings.update_interval_ms, menu.tab), (500, 0));
+        press(&mut menu, &mut settings, &[Input::Left, Input::Left]);
+        assert_eq!(settings.update_interval_ms, 250);
+        press(&mut menu, &mut settings, &[Input::Enter, Input::Down]);
+        assert_eq!((settings.update_interval_ms, menu.row), (250, 2));
+        assert!(row(&screen_of(&menu, &settings, &readable()), 3).ends_with(" 250 ms"));
+    }
+
+    #[test]
+    fn esc_drops_the_choice_and_only_then_closes() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let inputs = [Input::Down, Input::Enter, Input::Right, Input::Escape];
+        let action = press(&mut menu, &mut settings, &inputs);
+        assert_eq!((action, settings.update_interval_ms), (Action::Stay, 1000));
+        assert!(!row(&screen_of(&menu, &settings, &readable()), 3).contains('<'));
+        assert_eq!(
+            press(&mut menu, &mut settings, &[Input::Escape]),
+            Action::Close
+        );
+    }
+
+    #[test]
+    fn clicks_on_the_arrows_step_and_elsewhere_keep_the_choice() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let click = |column| Input::Click { column, row: 3 };
+        press(&mut menu, &mut settings, &[click(5), click(5)]);
+        press(&mut menu, &mut settings, &[click(VALUE_X)]);
+        assert_eq!(settings.update_interval_ms, 250);
+        let right = VALUE_X + width("< 250 ms >") - 1;
+        press(&mut menu, &mut settings, &[click(right)]);
+        assert_eq!(settings.update_interval_ms, 1000);
+        press(&mut menu, &mut settings, &[click(5), Input::Right]);
+        assert_eq!((settings.update_interval_ms, menu.tab), (1000, 1));
     }
 
     #[test]
@@ -879,7 +997,11 @@ mod tests {
         assert_eq!((menu.tab, menu.row, menu.page), (1, CPU_USAGE_ROW, None));
         press(&mut menu, &mut settings, &[click(cpu_row)]);
         assert_eq!(menu.page.map(|p| p.target), Some(Target::Item(1, 0)));
-        press(&mut menu, &mut settings, &[click(ROWS_TOP)]);
+        press(
+            &mut menu,
+            &mut settings,
+            &[click(ROWS_TOP), Input::Right, Input::Enter],
+        );
         assert!(!settings.layout.blocks[1].items[0].shown);
         press(&mut menu, &mut settings, &[click(ROWS_TOP + MAX_ROWS)]);
         assert_eq!(menu.page.map(|p| p.row), Some(0));
@@ -908,7 +1030,11 @@ mod tests {
         assert!(row(&screen, 7).starts_with("  Lows"));
         assert!(row(&screen, 7).ends_with("percentile"));
         press(&mut menu, &mut settings, &[Input::Down; 5]);
-        press(&mut menu, &mut settings, &[Input::Enter]);
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Enter, Input::Right, Input::Enter],
+        );
         let screen = screen_of(&menu, &settings, &readable());
         assert!(row(&screen, 7).ends_with("average of worst"));
     }
@@ -1082,7 +1208,13 @@ mod tests {
 
         let mut inputs = vec![Input::Escape];
         inputs.extend([Input::Down; CPU_USAGE_ROW - 1]);
-        inputs.extend([Input::Enter, Input::Down, Input::Enter]);
+        inputs.extend([
+            Input::Enter,
+            Input::Down,
+            Input::Enter,
+            Input::Right,
+            Input::Enter,
+        ]);
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
         assert_eq!(labels(&screen, 4), ["Show", "Graph", "Color", "Label"]);
