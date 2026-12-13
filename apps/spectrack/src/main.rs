@@ -28,6 +28,12 @@ const MENU_KEY_NAME: &str = "F10";
 const MENU_ALPHA: u8 = 255;
 
 fn main() -> std::io::Result<()> {
+    match spectrack_platform::relaunch_elevated() {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        // Frames then show as needing administrator rights.
+        Err(error) => eprintln!("Running without administrator rights: {error}"),
+    }
     let mut frames = Frames::start();
     frames.update();
     let mut settings = Settings::default();
