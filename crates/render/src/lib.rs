@@ -91,8 +91,6 @@ pub enum GraphStyle {
     /// One vertical bar per value, spread across the width, such as the
     /// usage of each CPU thread.
     Columns,
-    /// One horizontal bar per value, stacked down the height.
-    Rows,
 }
 
 /// Drawing that the cell grid cannot express. Areas are in cells of the
@@ -296,8 +294,7 @@ fn draw_primitive(canvas: &mut Canvas, fonts: &Fonts, primitive: &Primitive, ori
             match style {
                 GraphStyle::Bars => draw_graph(canvas, pixels, heights, color),
                 GraphStyle::Line => draw_line_graph(canvas, pixels, heights, color),
-                GraphStyle::Columns => draw_spread(canvas, pixels, heights, color, true),
-                GraphStyle::Rows => draw_spread(canvas, pixels, heights, color, false),
+                GraphStyle::Columns => draw_columns(canvas, pixels, heights, color),
             }
         }
         Primitive::Line {
@@ -409,32 +406,21 @@ fn draw_segments(
     left
 }
 
-/// One bar per value, the area split evenly between them: columns growing
-/// up from the bottom, or rows growing right from the left. A `BAR_GAP` after
-/// each keeps neighbours apart.
-fn draw_spread(
+/// One column per value growing up from the bottom, the width split evenly
+/// between them. A `BAR_GAP` after each keeps neighbours apart.
+fn draw_columns(
     canvas: &mut Canvas,
     (x, y, width, height): (u32, u32, u32, u32),
     fractions: &[f32],
     color: Rgba,
-    columns: bool,
 ) {
     let count = fractions.len().max(1) as u32;
-    let (across, along) = if columns {
-        (width, height)
-    } else {
-        (height, width)
-    };
-    let pitch = across / count;
+    let pitch = width / count;
     let thickness = pitch.saturating_sub(BAR_GAP).max(1);
     for (index, fraction) in fractions.iter().enumerate() {
         let start = index as u32 * pitch;
-        let length = (fraction.clamp(0.0, 1.0) * along as f32).round() as u32;
-        if columns {
-            canvas.fill(x + start, y + height - length, thickness, length, color);
-        } else {
-            canvas.fill(x, y + start, length, thickness, color);
-        }
+        let length = (fraction.clamp(0.0, 1.0) * height as f32).round() as u32;
+        canvas.fill(x + start, y + height - length, thickness, length, color);
     }
 }
 
@@ -698,24 +684,6 @@ mod tests {
         assert_eq!(columns.pixel(2 * quarter, height / 2 - 1), BG);
         // The gap after each column keeps neighbours apart.
         assert_eq!(columns.pixel(quarter - 1, height - 1), BG);
-    }
-
-    #[test]
-    fn rows_stack_one_value_each_down_the_height() {
-        let fonts = Fonts::embedded();
-        let (width, height) = (2 * fonts.cell_width(), fonts.cell_height());
-        let graph = Primitive::Graph {
-            area: Rect::new(0, 0, 2, 1),
-            heights: vec![1.0, 0.0, 0.5, 0.0],
-            color: RED,
-            style: GraphStyle::Rows,
-        };
-        let rows = canvas(2, 1, &[graph]);
-        let pitch = height / 4;
-        assert_eq!(rows.pixel(width - 1, 0), RED_PIXEL);
-        assert_eq!(red_in(&rows, 0..width, pitch..2 * pitch), 0);
-        assert_eq!(rows.pixel(width / 2 - 1, 2 * pitch), RED_PIXEL);
-        assert_eq!(rows.pixel(width / 2 + 1, 2 * pitch), BG);
     }
 
     #[test]

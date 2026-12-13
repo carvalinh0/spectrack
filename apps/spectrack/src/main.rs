@@ -197,6 +197,14 @@ fn sample_snapshot(frames: &FrameWindow, lows: Lows) -> Snapshot {
             number(Kind::Frames, Metric::Low01, summary.low_01_fps),
             number(Kind::Cpu, Metric::Usage, Some(37.0)),
             number(Kind::Cpu, Metric::Temperature, Some(62.0)),
+            reading(
+                Kind::Cpu,
+                Metric::ThreadUsage,
+                Some(Value::List(vec![
+                    88.0, 72.0, 64.0, 51.0, 47.0, 40.0, 36.0, 33.0, 29.0, 24.0, 18.0, 15.0, 11.0,
+                    8.0, 5.0, 2.0,
+                ])),
+            ),
             number(Kind::Gpu, Metric::Usage, Some(98.0)),
             number(Kind::Gpu, Metric::Temperature, Some(71.0)),
             memory(Kind::Gpu, 8.1, 12.0, Some(6.8)),
