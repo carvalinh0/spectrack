@@ -46,6 +46,8 @@ impl Tab {
             Tab::General => vec![
                 Row::Setting(Setting::Language),
                 Row::Setting(Setting::UpdateInterval),
+                Row::Setting(Setting::WindowOpacity),
+                Row::Setting(Setting::ContentOpacity),
             ],
             Tab::Stats => layout
                 .blocks
@@ -510,6 +512,8 @@ fn setting_key(setting: Setting) -> &'static str {
     match setting {
         Setting::Language => "setting.language",
         Setting::UpdateInterval => "setting.update_interval",
+        Setting::WindowOpacity => "setting.window_opacity",
+        Setting::ContentOpacity => "setting.content_opacity",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
         Setting::Size { .. } => "page.size",
@@ -576,6 +580,8 @@ fn setting_description_key(setting: Setting) -> &'static str {
     match setting {
         Setting::Language => "setting.language.description",
         Setting::UpdateInterval => "setting.update_interval.description",
+        Setting::WindowOpacity => "setting.window_opacity.description",
+        Setting::ContentOpacity => "setting.content_opacity.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
         Setting::Size { .. } => "description.size",
@@ -622,6 +628,11 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
     let key = match setting {
         Setting::Language => return language_value(settings, texts),
         Setting::UpdateInterval => return format!("{} ms", settings.update_interval_ms),
+        Setting::WindowOpacity => match settings.window_opacity {
+            Some(percent) => return format!("{percent}%"),
+            None => "value.theme".to_string(),
+        },
+        Setting::ContentOpacity => return format!("{}%", settings.content_opacity),
         Setting::Shown { block, item } => return on_off(item_of(layout, block, item).shown, texts),
         Setting::Graph { block, item } => graph_key(item_of(layout, block, item).graph),
         Setting::Size { block, item } => size_key(item_of(layout, block, item).size),
@@ -772,14 +783,10 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
-        press(
-            &mut menu,
-            &mut settings,
-            &[Input::Down, Input::Down, Input::Down],
-        );
-        assert_eq!((menu.tab, menu.row), (0, 1));
+        press(&mut menu, &mut settings, &[Input::Down; 5]);
+        assert_eq!((menu.tab, menu.row), (0, 3));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 1));
+        assert_eq!((menu.tab, menu.row), (0, 3));
         press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
         assert_eq!((menu.tab, menu.row), (1, 0));
         assert_eq!(settings, Settings::default());
@@ -791,6 +798,18 @@ mod tests {
         press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
         assert_eq!(settings.update_interval_ms, 500);
         assert_eq!(settings.language, None);
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Down, Input::Enter, Input::Down],
+        );
+        press(&mut menu, &mut settings, &[Input::Enter, Input::Enter]);
+        assert_eq!(
+            (settings.window_opacity, settings.content_opacity),
+            (Some(100), 80)
+        );
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 4).ends_with("100%"));
         let action = press(&mut menu, &mut settings, &[Input::Escape]);
         assert_eq!(action, Action::Close);
     }
@@ -827,7 +846,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics"));
-        assert!(row(&screen, 1).ends_with("1/2"));
+        assert!(row(&screen, 1).ends_with("1/4"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
@@ -835,6 +854,15 @@ mod tests {
         let selection = color(theme.selection);
         assert_eq!(screen.buffer[(0, 2)].bg, selection);
         assert_ne!(screen.buffer[(0, 3)].bg, selection);
+    }
+
+    #[test]
+    fn general_tab_shows_both_opacities() {
+        let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
+        assert!(row(&screen, 4).starts_with("  Window opacity"));
+        assert!(row(&screen, 4).ends_with("theme"));
+        assert!(row(&screen, 5).starts_with("  Text and graph opacity"));
+        assert!(row(&screen, 5).ends_with("100%"));
     }
 
     #[test]
@@ -899,30 +927,49 @@ mod tests {
         assert_eq!(labels(&screen, 11)[10], "CPU");
     }
 
-    #[test]
-    fn every_description_fits_its_row_in_every_language() {
-        // The description row does not wrap, so a longer text is cut.
+    /// `(key, text)` of every locale line whose key passes `wanted`.
+    fn locale_texts(wanted: fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
         let locales = [
             include_str!("../../core/locales/en.json"),
             include_str!("../../core/locales/pt-BR.json"),
             include_str!("../../core/locales/zh-CN.json"),
             include_str!("../../core/locales/zh-TW.json"),
         ];
-        let descriptions = locales
+        locales
             .iter()
             .flat_map(|source| source.lines())
             .filter_map(|line| {
                 let (key, text) = line.trim().split_once("\": \"")?;
-                let is_description =
-                    key.starts_with("\"description.") || key.ends_with(".description");
-                is_description.then(|| text.trim_end_matches(',').trim_end_matches('"'))
-            });
-        let mut count = 0;
-        for text in descriptions {
-            assert!(width(text) <= WIDTH, "{} > {WIDTH}: {text}", width(text));
-            count += 1;
+                let key = key.trim_start_matches('"');
+                let text = text.trim_end_matches(',').trim_end_matches('"');
+                wanted(key).then_some((key, text))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_description_fits_its_row_in_every_language() {
+        // The description row does not wrap, so a longer text is cut.
+        let descriptions =
+            locale_texts(|key| key.starts_with("description.") || key.ends_with(".description"));
+        for (key, text) in &descriptions {
+            assert!(width(text) <= WIDTH, "{key} {} > {WIDTH}", width(text));
         }
-        assert!(count > 40, "{count}");
+        assert!(descriptions.len() > 40, "{}", descriptions.len());
+    }
+
+    #[test]
+    fn every_setting_label_ends_before_its_value_in_every_language() {
+        // A label as wide as the gap would touch the value after it.
+        let room = VALUE_X - LABEL_X - 1;
+        let labels = locale_texts(|key| {
+            let setting = key.starts_with("setting.") && !key.ends_with(".description");
+            setting || key.starts_with("page.")
+        });
+        for (key, text) in &labels {
+            assert!(width(text) <= room, "{key} {} > {room}", width(text));
+        }
+        assert!(labels.len() > 20, "{}", labels.len());
     }
 
     #[test]

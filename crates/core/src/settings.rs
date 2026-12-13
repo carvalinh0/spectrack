@@ -4,7 +4,7 @@
 
 use crate::display::{self, COLORS, Item, Layout, TITLES, Title};
 use crate::i18n::Language;
-use crate::theme::Rgb;
+use crate::theme::{Rgb, Theme};
 
 /// `None` is automatic: the language of Windows, as `Language::from_locale_name`
 /// maps it.
@@ -20,11 +20,35 @@ pub const LANGUAGES: [Option<Language>; 5] = [
 /// usual default of HWiNFO and Afterburner; faster costs CPU time.
 pub const UPDATE_INTERVALS_MS: [u32; 3] = [1000, 500, 250];
 
+/// Opacity of the overlay's background, in percent; `None` is the theme's.
+/// Steps of 10% are fine enough to suit a game's brightness and few enough to
+/// cycle with Enter; 0% leaves only text and graphs over the game.
+pub const WINDOW_OPACITIES: [Option<u8>; 12] = [
+    None,
+    Some(100),
+    Some(90),
+    Some(80),
+    Some(70),
+    Some(60),
+    Some(50),
+    Some(40),
+    Some(30),
+    Some(20),
+    Some(10),
+    Some(0),
+];
+
+/// Opacity of the overlay's text and graphs, in percent. It stops at 20%:
+/// fainter text cannot be read over a game.
+pub const CONTENT_OPACITIES: [u8; 9] = [100, 90, 80, 70, 60, 50, 40, 30, 20];
+
 /// `block` and `item` index `layout.blocks[block].items[item]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     Language,
     UpdateInterval,
+    WindowOpacity,
+    ContentOpacity,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
@@ -37,6 +61,8 @@ pub struct Settings {
     /// `None` follows the language of Windows.
     pub language: Option<Language>,
     pub update_interval_ms: u32,
+    pub window_opacity: Option<u8>,
+    pub content_opacity: u8,
     pub layout: Layout,
 }
 
@@ -45,18 +71,38 @@ impl Default for Settings {
         Self {
             language: LANGUAGES[0],
             update_interval_ms: UPDATE_INTERVALS_MS[0],
+            window_opacity: WINDOW_OPACITIES[0],
+            content_opacity: CONTENT_OPACITIES[0],
             layout: Layout::default(),
         }
     }
 }
 
 impl Settings {
+    /// Alpha of the overlay's background: the chosen opacity, else the
+    /// theme's.
+    pub fn window_alpha(&self, theme: &Theme) -> u8 {
+        self.window_opacity
+            .map_or(theme.background_alpha, alpha_of_percent)
+    }
+
+    /// Alpha of the overlay's text and graphs.
+    pub fn content_alpha(&self) -> u8 {
+        alpha_of_percent(self.content_opacity)
+    }
+
     /// Moves `setting` to its next choice, back to the first after the last.
     pub fn cycle(&mut self, setting: Setting) {
         match setting {
             Setting::Language => self.language = next(&LANGUAGES, self.language),
             Setting::UpdateInterval => {
                 self.update_interval_ms = next(&UPDATE_INTERVALS_MS, self.update_interval_ms);
+            }
+            Setting::WindowOpacity => {
+                self.window_opacity = next(&WINDOW_OPACITIES, self.window_opacity);
+            }
+            Setting::ContentOpacity => {
+                self.content_opacity = next(&CONTENT_OPACITIES, self.content_opacity);
             }
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
             Setting::Graph { block, item } => {
@@ -117,6 +163,10 @@ impl Settings {
 }
 
 /// The theme's color, then each of `COLORS`.
+fn alpha_of_percent(percent: u8) -> u8 {
+    (f32::from(percent.min(100)) * 2.55).round() as u8
+}
+
 fn color_choices() -> Vec<Option<Rgb>> {
     std::iter::once(None)
         .chain(COLORS.iter().map(|(_, rgb)| Some(*rgb)))
@@ -145,6 +195,39 @@ mod tests {
     use super::*;
     use crate::display::{Graph, Size};
     use crate::reading::{Kind, Metric};
+    use crate::theme::Theme;
+
+    #[test]
+    fn window_opacity_starts_at_the_theme_and_cycles_in_steps() {
+        let mut settings = Settings::default();
+        let theme = Theme::default();
+        assert_eq!(settings.window_alpha(&theme), theme.background_alpha);
+        settings.cycle(Setting::WindowOpacity);
+        assert_eq!(settings.window_alpha(&theme), 255);
+        settings.cycle(Setting::WindowOpacity);
+        assert_eq!(settings.window_opacity, Some(90));
+        assert_eq!(settings.window_alpha(&theme), 230);
+        for _ in 2..WINDOW_OPACITIES.len() - 1 {
+            settings.cycle(Setting::WindowOpacity);
+        }
+        assert_eq!(settings.window_alpha(&theme), 0);
+        settings.cycle(Setting::WindowOpacity);
+        assert_eq!(settings.window_opacity, None);
+    }
+
+    #[test]
+    fn content_opacity_cycles_down_to_a_readable_floor() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.content_alpha(), 255);
+        settings.cycle(Setting::ContentOpacity);
+        assert_eq!(settings.content_opacity, 90);
+        assert_eq!(settings.content_alpha(), 230);
+        for _ in 1..CONTENT_OPACITIES.len() {
+            settings.cycle(Setting::ContentOpacity);
+        }
+        assert_eq!(settings.content_opacity, 100);
+        assert!(CONTENT_OPACITIES.iter().all(|percent| *percent >= 20));
+    }
 
     #[test]
     fn choices_wrap_around() {

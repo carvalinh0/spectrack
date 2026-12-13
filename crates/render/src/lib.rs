@@ -20,6 +20,10 @@ const BAR_WIDTH: u32 = 2;
 const BAR_GAP: u32 = 1;
 /// A line graph is as thick as a bar is wide, so both styles read alike.
 const GRAPH_LINE: u32 = BAR_WIDTH;
+/// A usage fill at 40%: what is behind the overlay shows through, and the
+/// row's text stays readable over it.
+const FILL_ALPHA: u8 = 102;
+const OPAQUE: u8 = 255;
 
 /// The large FPS number is the regular font at this scale, as in `infos.png`.
 pub const LARGE_SCALE: u32 = 2;
@@ -125,6 +129,8 @@ pub struct Canvas {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<Rgba>,
+    /// Opacity of everything drawn over the background.
+    content_alpha: u8,
 }
 
 impl Canvas {
@@ -133,10 +139,33 @@ impl Canvas {
     }
 }
 
+/// `color` at `alpha` over `under`, both straight alpha.
+fn over(color: Rgba, alpha: f32, under: Rgba) -> Rgba {
+    if alpha >= 1.0 {
+        return color;
+    }
+    let below = f32::from(under[3]) / 255.0 * (1.0 - alpha);
+    let total = alpha + below;
+    if total <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+    let mix = |i: usize| {
+        ((f32::from(color[i]) * alpha + f32::from(under[i]) * below) / total).round() as u8
+    };
+    [mix(0), mix(1), mix(2), (total * 255.0).round() as u8]
+}
+
 /// Draws `buffer`, then `primitives` on top. Only `Color::Rgb` is drawn as
 /// given; any other color means `background` for a cell's background and
-/// opaque white for text.
-pub fn draw(buffer: &Buffer, primitives: &[Primitive], fonts: &Fonts, background: Rgba) -> Canvas {
+/// opaque white for text. Everything but the background is drawn at
+/// `content_alpha`, so text and graphs can be see-through apart from it.
+pub fn draw(
+    buffer: &Buffer,
+    primitives: &[Primitive],
+    fonts: &Fonts,
+    background: Rgba,
+    content_alpha: u8,
+) -> Canvas {
     let area = buffer.area;
     let width = u32::from(area.width) * fonts.cell_width();
     let height = u32::from(area.height) * fonts.cell_height();
@@ -145,6 +174,7 @@ pub fn draw(buffer: &Buffer, primitives: &[Primitive], fonts: &Fonts, background
         width,
         height,
         pixels,
+        content_alpha,
     };
     let cells = buffer.content.iter().enumerate().map(|(index, cell)| {
         let column = index as u32 % u32::from(area.width);
@@ -338,8 +368,11 @@ fn draw_line(
     track: Color,
 ) {
     let top = y + height - LINE_STRIP;
-    canvas.fill(x, top, width, LINE_STRIP, rgba(track).unwrap_or(WHITE));
-    draw_segments(canvas, (x, top, width, LINE_STRIP), segments);
+    let end = draw_segments(canvas, (x, top, width, LINE_STRIP), segments, OPAQUE);
+    // The track only after the segments, so a see-through segment shows what
+    // is behind the overlay rather than the track.
+    let track = rgba(track).unwrap_or(WHITE);
+    canvas.fill(end, top, (x + width).saturating_sub(end), LINE_STRIP, track);
 }
 
 fn draw_fill(
@@ -348,21 +381,25 @@ fn draw_fill(
     segments: &[(f32, Color)],
 ) {
     let rows = height.saturating_sub(LINE_STRIP);
-    draw_segments(canvas, (x, y, width, rows), segments);
+    draw_segments(canvas, (x, y, width, rows), segments, FILL_ALPHA);
 }
 
-/// Each segment's fraction of `width`, side by side from the left.
+/// Each segment's fraction of `width`, side by side from the left, at
+/// `alpha`. Returns where the last one ends.
 fn draw_segments(
     canvas: &mut Canvas,
     (x, y, width, height): (u32, u32, u32, u32),
     segments: &[(f32, Color)],
-) {
+    alpha: u8,
+) -> u32 {
     let mut left = x;
     for (fraction, color) in segments {
         let length = (fraction.clamp(0.0, 1.0) * width as f32).round() as u32;
-        canvas.fill(left, y, length, height, rgba(*color).unwrap_or(WHITE));
+        let [r, g, b, _] = rgba(*color).unwrap_or(WHITE);
+        canvas.fill(left, y, length, height, [r, g, b, alpha]);
         left += length;
     }
+    left
 }
 
 /// The values joined at the places of the bars of `draw_graph`, so both
@@ -393,24 +430,32 @@ fn draw_line_graph(
             older_y + (newer_y - older_y) * progress
         };
         // Each column covers the rise to the next one, so steep parts stay
-        // connected.
-        for column in older_x..=newer_x {
-            let (here, next) = (at(column), at((column + 1).min(newer_x)));
+        // connected. A column is drawn once: a see-through line would show
+        // a darker dot where two fills overlap.
+        for column in older_x..newer_x {
+            let (here, next) = (at(column), at(column + 1));
             let top = here.min(next).round() as u32;
             let bottom = here.max(next).round() as u32;
             canvas.fill(column, top, 1, bottom - top + GRAPH_LINE, color);
         }
     }
+    if let Some((newest_x, newest_y)) = points.first() {
+        canvas.fill(*newest_x, newest_y.round() as u32, 1, GRAPH_LINE, color);
+    }
 }
 
 impl Canvas {
-    /// Fills a rectangle, clipped to the canvas.
+    /// Fills a rectangle, clipped to the canvas, over what is there at the
+    /// color's alpha scaled by the content's.
     fn fill(&mut self, x: u32, y: u32, width: u32, height: u32, color: Rgba) {
+        let alpha = f32::from(color[3]) / 255.0 * f32::from(self.content_alpha) / 255.0;
         let right = (x + width).min(self.width);
         let bottom = (y + height).min(self.height);
         for row in y.min(bottom)..bottom {
             let start = (row * self.width) as usize;
-            self.pixels[start + x.min(right) as usize..start + right as usize].fill(color);
+            for pixel in &mut self.pixels[start + x.min(right) as usize..start + right as usize] {
+                *pixel = over(color, alpha, *pixel);
+            }
         }
     }
 
@@ -436,7 +481,7 @@ mod tests {
 
     fn canvas(width: u16, height: u16, primitives: &[Primitive]) -> Canvas {
         let buffer = Buffer::empty(Rect::new(0, 0, width, height));
-        draw(&buffer, primitives, &Fonts::embedded(), BG)
+        draw(&buffer, primitives, &Fonts::embedded(), BG, 255)
     }
 
     #[test]
@@ -484,7 +529,7 @@ mod tests {
             );
         }
         buffer.set_string(0, 0, "设", ratatui_core::style::Style::new().fg(RED));
-        let canvas = draw(&buffer, &[], &fonts, BG);
+        let canvas = draw(&buffer, &[], &fonts, BG, 255);
         (fonts, canvas)
     }
 
@@ -535,7 +580,7 @@ mod tests {
         let (width, height) = (fonts.cell_width(), fonts.cell_height());
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
         buffer[(0, 0)].set_char('g').set_fg(RED);
-        let canvas = draw(&buffer, &[], &fonts, BG);
+        let canvas = draw(&buffer, &[], &fonts, BG, 255);
         let in_cell = |x: u32| (0..height).any(|y| canvas.pixel(x, y) == RED_PIXEL);
         assert!((0..width).any(in_cell));
         assert!(!(width..2 * width).any(in_cell));
@@ -592,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn fill_sits_behind_the_text_of_its_row() {
+    fn fill_sits_see_through_behind_the_text_of_its_row() {
         let fonts = Fonts::embedded();
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
         buffer[(0, 0)].set_char('g').set_fg(RED);
@@ -600,17 +645,43 @@ mod tests {
             area: Rect::new(0, 0, 2, 1),
             segments: vec![(0.5, GRAY)],
         };
-        let canvas = draw(&buffer, &[fill], &fonts, BG);
+        let canvas = draw(&buffer, &[fill], &fonts, BG, 255);
         let half = fonts.cell_width();
         let left: Vec<Rgba> = (0..half)
             .flat_map(|x| (0..fonts.regular.height()).map(move |y| (x, y)))
             .map(|(x, y)| canvas.pixel(x, y))
             .collect();
         assert!(left.contains(&RED_PIXEL));
-        assert!(left.iter().all(|p| *p == RED_PIXEL || *p == [9, 9, 9, 255]));
+        // GRAY at 40% over BG, so what is behind shows through.
+        assert!(left.iter().all(|p| *p == RED_PIXEL || *p == [5, 5, 6, 222]));
         assert_eq!(canvas.pixel(half, 0), BG);
         // The strip under the text stays clear, apart from the rows around.
         assert_eq!(canvas.pixel(0, fonts.cell_height() - 1), BG);
+    }
+
+    #[test]
+    fn content_opacity_applies_to_text_and_primitives_not_the_background() {
+        let fonts = Fonts::embedded();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buffer[(0, 0)].set_char('g').set_fg(RED);
+        let graph = Primitive::Graph {
+            area: Rect::new(1, 0, 1, 1),
+            heights: vec![1.0],
+            color: RED,
+            style: GraphStyle::Bars,
+        };
+        let clear = [0, 0, 0, 0];
+        let canvas = draw(&buffer, &[graph], &fonts, clear, 128);
+        let half_red = [255, 0, 0, 128];
+        let (width, height) = (fonts.cell_width(), fonts.cell_height());
+        let text: Vec<Rgba> = (0..width)
+            .flat_map(|x| (0..height).map(move |y| (x, y)))
+            .map(|(x, y)| canvas.pixel(x, y))
+            .collect();
+        assert!(text.contains(&half_red));
+        assert!(text.iter().all(|p| *p == half_red || *p == clear));
+        assert_eq!(canvas.pixel(2 * width - 1, height - 1), half_red);
+        assert_eq!(canvas.pixel(width, 0), clear);
     }
 
     #[test]

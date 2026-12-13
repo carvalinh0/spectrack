@@ -66,8 +66,12 @@ impl App for Spectrack {
             .as_ref()
             .map(|menu| menu.screen(settings, &self.snapshot, theme, &texts, MENU_KEY_NAME));
         Frame {
-            overlay: self.image(&overlay, theme.background_alpha),
-            menu: menu.map(|menu| self.image(&menu, MENU_ALPHA)),
+            overlay: self.image(
+                &overlay,
+                settings.window_alpha(theme),
+                settings.content_alpha(),
+            ),
+            menu: menu.map(|menu| self.image(&menu, MENU_ALPHA, u8::MAX)),
         }
     }
 
@@ -102,11 +106,16 @@ impl Spectrack {
         Texts::load(self.settings.language.unwrap_or(self.system_language))
     }
 
-    fn image(&self, screen: &Screen, alpha: u8) -> Image {
+    fn image(&self, screen: &Screen, alpha: u8, content_alpha: u8) -> Image {
         let background = self.theme.background;
         let background = [background.0, background.1, background.2, alpha];
-        let canvas =
-            spectrack_render::draw(&screen.buffer, &screen.primitives, &self.fonts, background);
+        let canvas = spectrack_render::draw(
+            &screen.buffer,
+            &screen.primitives,
+            &self.fonts,
+            background,
+            content_alpha,
+        );
         Image {
             pixels: canvas.pixels,
             width: canvas.width,
