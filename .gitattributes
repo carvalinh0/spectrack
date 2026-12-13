@@ -1,2 +1,4 @@
 # Kept byte-identical to the upstream Terminus release (SIL OFL 1.1).
 *.bdf -text
+# Bash runs these on the Windows runner too, where CRLF would break them.
+*.sh text eol=lf

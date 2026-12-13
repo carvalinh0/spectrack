@@ -33,6 +33,7 @@ Passo 2a feito na branch `feat/step-2a-visual-proof` (sobre a do passo 1), aprov
 | Temas | Campo incompatível é ignorado; mensagem clara com a versão do tema e os campos ignorados |
 | Idiomas | pt-BR e en |
 | Entrega | Instalador; versão única com tudo; git + GitHub com CI em Windows |
+| Versões | `ANO.FEAT.FIX` (ex.: 2026.3.1): feat ou mudança incompatível sobe o meio, fix sobe o fim, ano novo zera os dois. A cada push na `main` o CI abre ou atualiza o PR "chore(release): vX" (branch `release/next`) com a versão e o CHANGELOG, e guarda o zip como artefato; o usuário decide quando aprovar. Ao aprovar, o CI cria a tag e a release com o zip. Mesmo fluxo do spacejunk, regra de versão do leaf (`.github/workflows/release.yml`) |
 | Regra 5 | "Goal-Driven Execution" removida do `AGENTS.md` |
 
 ## Suposições (corrija se discordar)
