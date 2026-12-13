@@ -2,11 +2,11 @@
 //! tab's subtitle with the selected row's position, one row per setting, the
 //! selected setting's description and the shortcut footer.
 
-use crate::Screen;
+use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
-use spectrack_core::i18n::{Language, Texts};
+use spectrack_core::i18n::Texts;
 use spectrack_core::settings::{Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
@@ -257,8 +257,12 @@ fn description_key(setting: Setting) -> &'static str {
 fn value(setting: Setting, settings: &Settings, texts: &Texts) -> String {
     let text = match setting {
         Setting::Language => match settings.language {
-            Language::PtBr => texts.get("language.pt-BR"),
-            Language::En => texts.get("language.en"),
+            Some(language) => {
+                return texts
+                    .get(&format!("language.{}", language.code()))
+                    .to_string();
+            }
+            None => texts.get("value.auto"),
         },
         Setting::UpdateInterval => return format!("{} ms", settings.update_interval_ms),
         section if settings.sections.get(section) == Some(true) => texts.get("value.on"),
@@ -271,11 +275,6 @@ fn color(rgb: Rgb) -> Color {
     Color::Rgb(rgb.0, rgb.1, rgb.2)
 }
 
-/// Every character the menu uses is one cell wide.
-fn width(text: &str) -> u16 {
-    text.chars().count() as u16
-}
-
 fn put(buffer: &mut Buffer, x: u16, y: u16, text: &str, rgb: Rgb) {
     buffer.set_string(x, y, text, Style::new().fg(color(rgb)));
 }
@@ -283,9 +282,10 @@ fn put(buffer: &mut Buffer, x: u16, y: u16, text: &str, rgb: Rgb) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spectrack_core::i18n::Language;
 
     fn texts() -> Texts {
-        Texts::load(Language::PtBr)
+        Texts::load(Language::En)
     }
 
     fn press(menu: &mut Menu, settings: &mut Settings, inputs: &[Input]) -> Action {
@@ -328,7 +328,7 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
         assert_eq!(settings.update_interval_ms, 500);
-        assert_eq!(settings.language, Language::PtBr);
+        assert_eq!(settings.language, None);
         let action = press(&mut menu, &mut settings, &[Input::Escape]);
         assert_eq!(action, Action::Close);
     }
@@ -380,13 +380,13 @@ mod tests {
     fn screen_shows_tabs_rows_and_the_selection() {
         let theme = Theme::default();
         let screen = Menu::default().screen(&Settings::default(), &theme, &texts(), "F10");
-        assert!(row(&screen, 0).starts_with(" Configurações"));
-        assert!(row(&screen, 0).ends_with("[Geral]   Estatísticas"));
+        assert!(row(&screen, 0).starts_with(" Settings"));
+        assert!(row(&screen, 0).ends_with("[General]   Statistics"));
         assert!(row(&screen, 1).ends_with("1/2"));
-        assert!(row(&screen, 2).starts_with("  Idioma"));
-        assert!(row(&screen, 2).ends_with("Português (Brasil)"));
+        assert!(row(&screen, 2).starts_with("  Language"));
+        assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
-        assert!(row(&screen, FOOTER_Y).ends_with("F10 ocultar"));
+        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide"));
         let selection = color(theme.selection);
         assert_eq!(screen.buffer[(0, 2)].bg, selection);
         assert_ne!(screen.buffer[(0, 3)].bg, selection);
@@ -402,8 +402,18 @@ mod tests {
             &[Input::Right, Input::Down, Input::Enter],
         );
         let screen = menu.screen(&settings, &theme, &texts(), "F10");
-        assert!(row(&screen, 0).ends_with(" Geral   [Estatísticas]"));
-        assert!(row(&screen, ROWS_TOP + 1).ends_with("desligado"));
+        assert!(row(&screen, 0).ends_with(" General   [Statistics]"));
+        assert!(row(&screen, ROWS_TOP + 1).ends_with("off"));
         assert_eq!(screen.buffer[(0, ROWS_TOP + 1)].bg, color(theme.selection));
+    }
+
+    #[test]
+    fn chinese_tabs_take_two_columns_per_character() {
+        let texts = Texts::load(Language::ZhCn);
+        let mut menu = Menu::default();
+        menu.handle(Input::Right, &mut Settings::default(), &texts);
+        let screen = menu.screen(&Settings::default(), &Theme::default(), &texts, "F10");
+        assert_eq!(screen.buffer[(WIDTH - 2, 0)].symbol(), "]");
+        assert_eq!(screen.buffer[(WIDTH - 6, 0)].symbol(), "统");
     }
 }

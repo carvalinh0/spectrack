@@ -24,20 +24,31 @@ pub const LARGE_SCALE: u32 = 2;
 
 pub type Rgba = [u8; 4];
 
-/// The grid font and the smaller font for secondary text such as hints.
+/// The grid font, the smaller font for secondary text such as hints, and the
+/// font for the Chinese characters both lack.
 pub struct Fonts {
     pub regular: Font,
     pub small: Font,
+    pub cjk: Font,
 }
 
 impl Fonts {
     /// Terminus Bold 11x22 and 8x16, embedded unmodified with their SIL OFL
     /// 1.1 license. 11x22 is the size and weight measured on `infos.png`.
+    /// Chinese is GNU Unifont 16x16 (SIL OFL 1.1), cut down by
+    /// `examples/unifont_subset.rs` to the characters of the locale files.
     pub fn embedded() -> Self {
         Self {
             regular: Font::from_bdf(include_str!("../assets/terminus/ter-u22b.bdf")),
             small: Font::from_bdf(include_str!("../assets/terminus/ter-u16b.bdf")),
+            cjk: Font::from_bdf(include_str!("../assets/unifont/unifont-subset.bdf")),
         }
+    }
+
+    /// A character drawn from the Chinese font, two cells wide, as ratatui
+    /// lays out East Asian wide characters.
+    pub fn is_wide(&self, ch: char) -> bool {
+        !self.regular.contains(ch) && self.cjk.contains(ch)
     }
 
     /// Pixels of one grid cell, to turn a click into a cell.
@@ -110,11 +121,32 @@ pub fn draw(buffer: &Buffer, primitives: &[Primitive], fonts: &Fonts, background
         height,
         pixels,
     };
-    for (index, cell) in buffer.content.iter().enumerate() {
+    let cells = buffer.content.iter().enumerate().map(|(index, cell)| {
         let column = index as u32 % u32::from(area.width);
         let row = index as u32 / u32::from(area.width);
         let (x, y) = (column * fonts.cell_width(), row * fonts.cell_height());
-        draw_cell(&mut canvas, fonts, cell, x, y);
+        (cell, x, y)
+    });
+    // Backgrounds first: a wide glyph spills into the next cell, whose
+    // background would otherwise paint over its right half.
+    let mut covered = false;
+    for (cell, x, y) in cells.clone() {
+        if !std::mem::take(&mut covered) {
+            covered = draw_background(&mut canvas, fonts, cell, x, y);
+        }
+    }
+    for (cell, x, y) in cells {
+        let color = rgba(cell.fg).unwrap_or(WHITE);
+        let baseline = y + fonts.regular.ascent();
+        draw_char(
+            &mut canvas,
+            fonts,
+            &fonts.regular,
+            first_char(cell),
+            (x, baseline),
+            1,
+            color,
+        );
     }
     for primitive in primitives {
         draw_primitive(&mut canvas, fonts, primitive, area);
@@ -131,13 +163,49 @@ fn rgba(color: Color) -> Option<Rgba> {
     }
 }
 
-fn draw_cell(canvas: &mut Canvas, fonts: &Fonts, cell: &Cell, x: u32, y: u32) {
+fn first_char(cell: &Cell) -> char {
+    cell.symbol().chars().next().unwrap_or(' ')
+}
+
+/// Paints the cell's background, across both cells of a wide character:
+/// ratatui resets the cell after one, dropping a row's selection color there.
+/// Returns whether the next cell is covered.
+fn draw_background(canvas: &mut Canvas, fonts: &Fonts, cell: &Cell, x: u32, y: u32) -> bool {
+    let wide = fonts.is_wide(first_char(cell));
     if let Some(background) = rgba(cell.bg) {
-        canvas.fill(x, y, fonts.cell_width(), fonts.cell_height(), background);
+        let cells = if wide { 2 } else { 1 };
+        canvas.fill(
+            x,
+            y,
+            cells * fonts.cell_width(),
+            fonts.cell_height(),
+            background,
+        );
     }
-    let ch = cell.symbol().chars().next().unwrap_or(' ');
-    let color = rgba(cell.fg).unwrap_or(WHITE);
-    canvas.glyph(&fonts.regular, ch, (x, y), 1, color);
+    wide
+}
+
+/// Draws `ch` from `base`, or from the Chinese font when it is wide: centered
+/// in two columns of `base`. Glyphs of either font share `baseline`. Returns
+/// the columns taken.
+fn draw_char(
+    canvas: &mut Canvas,
+    fonts: &Fonts,
+    base: &Font,
+    ch: char,
+    (x, baseline): (u32, u32),
+    scale: u32,
+    color: Rgba,
+) -> u32 {
+    let (font, columns) = if fonts.is_wide(ch) {
+        (&fonts.cjk, 2)
+    } else {
+        (base, 1)
+    };
+    let left = x + (columns * base.width()).saturating_sub(font.width()) / 2 * scale;
+    let top = baseline.saturating_sub(font.ascent() * scale);
+    canvas.glyph(font, ch, (left, top), scale, color);
+    columns
 }
 
 /// Pixel rectangle `(x, y, width, height)` of cells relative to the buffer.
@@ -187,16 +255,15 @@ fn draw_text(
     color: Rgba,
     size: TextSize,
 ) {
-    let (font, scale, top) = match size {
-        TextSize::Large => (&fonts.regular, LARGE_SCALE, y),
-        TextSize::Small => {
-            let shift = fonts.regular.ascent().saturating_sub(fonts.small.ascent());
-            (&fonts.small, 1, y + shift)
-        }
+    let (font, scale) = match size {
+        TextSize::Large => (&fonts.regular, LARGE_SCALE),
+        TextSize::Small => (&fonts.small, 1),
     };
-    for (index, ch) in text.chars().enumerate() {
-        let left = x + index as u32 * font.width() * scale;
-        canvas.glyph(font, ch, (left, top), scale, color);
+    let baseline = y + fonts.regular.ascent() * scale;
+    let mut left = x;
+    for ch in text.chars() {
+        let columns = draw_char(canvas, fonts, font, ch, (left, baseline), scale, color);
+        left += columns * font.width() * scale;
     }
 }
 
@@ -280,19 +347,70 @@ mod tests {
     #[test]
     fn embedded_fonts_have_the_characters_the_screens_need() {
         // Every character of the user-facing text, plus what the code adds.
+        // Chinese comes from the Unifont subset; a failure here after a text
+        // change means running `examples/unifont_subset.rs` again.
         let locales = concat!(
             include_str!("../../core/locales/en.json"),
             include_str!("../../core/locales/pt-BR.json"),
+            include_str!("../../core/locales/zh-CN.json"),
+            include_str!("../../core/locales/zh-TW.json"),
         );
         let needed: String = locales.chars().filter(|ch| !ch.is_whitespace()).collect();
         let fonts = Fonts::embedded();
         for font in [&fonts.regular, &fonts.small] {
             for ch in needed.chars().chain("0123456789°—[]".chars()) {
-                assert_ne!(font.glyph(ch), font.glyph('\u{10FFFF}'), "{ch}");
+                let font = if fonts.is_wide(ch) { &fonts.cjk } else { font };
+                assert!(font.contains(ch), "{ch}");
                 assert!(font.glyph(ch).iter().any(|row| *row != 0), "{ch}");
             }
             assert!(font.glyph(' ').iter().all(|row| *row == 0));
         }
+    }
+
+    fn chinese_cell(background: Option<Color>) -> (Fonts, Canvas) {
+        let fonts = Fonts::embedded();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        if let Some(background) = background {
+            buffer.set_style(
+                buffer.area,
+                ratatui_core::style::Style::new().bg(background),
+            );
+        }
+        buffer.set_string(0, 0, "设", ratatui_core::style::Style::new().fg(RED));
+        let canvas = draw(&buffer, &[], &fonts, BG);
+        (fonts, canvas)
+    }
+
+    #[test]
+    fn chinese_takes_two_cells_centered_on_the_baseline() {
+        let (fonts, canvas) = chinese_cell(None);
+        let x = (2 * fonts.cell_width() - fonts.cjk.width()) / 2;
+        let y = fonts.regular.ascent() - fonts.cjk.ascent();
+        assert_glyph_at(&canvas, &fonts.cjk, '设', (x, y), 1);
+    }
+
+    #[test]
+    fn a_background_covers_both_cells_of_chinese() {
+        let (fonts, canvas) = chinese_cell(Some(GRAY));
+        let bottom = fonts.cell_height() - 1;
+        for x in [0, 2 * fonts.cell_width() - 1, 2 * fonts.cell_width()] {
+            assert_eq!(canvas.pixel(x, bottom), [9, 9, 9, 255], "{x}");
+        }
+    }
+
+    #[test]
+    fn small_chinese_shares_the_baseline_of_the_row() {
+        let fonts = Fonts::embedded();
+        let small = Primitive::Text {
+            area: Rect::new(0, 0, 3, 1),
+            text: "8设".into(),
+            color: RED,
+            size: TextSize::Small,
+        };
+        let canvas = canvas(3, 1, &[small]);
+        let x = fonts.small.width() + (2 * fonts.small.width() - fonts.cjk.width()) / 2;
+        let y = fonts.regular.ascent() - fonts.cjk.ascent();
+        assert_glyph_at(&canvas, &fonts.cjk, '设', (x, y), 1);
     }
 
     #[test]

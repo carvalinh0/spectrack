@@ -9,6 +9,7 @@ publish.workspace = true
 ratatui-core = { version = "0.1", features = ["std"] }
 spectrack-core = { path = "../core" }
 spectrack-render = { path = "../render" }
+unicode-width = "0.2"
 
 [lints]
 workspace = true

@@ -1,14 +1,51 @@
-//! User-facing text, one JSON file per language under `locales/`.
+//! User-facing text, one JSON file per language under `locales/`. English is
+//! the project's base language; the others are translations of it.
 
 use std::collections::HashMap;
 
 const EN: &str = include_str!("../locales/en.json");
 const PT_BR: &str = include_str!("../locales/pt-BR.json");
+const ZH_CN: &str = include_str!("../locales/zh-CN.json");
+const ZH_TW: &str = include_str!("../locales/zh-TW.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     En,
     PtBr,
+    /// Simplified Chinese.
+    ZhCn,
+    /// Traditional Chinese.
+    ZhTw,
+}
+
+impl Language {
+    /// The language for a Windows UI language name such as `pt-BR` or
+    /// `zh-Hant-TW`: Portuguese and Chinese of any region map to the closest
+    /// translation, anything else to English.
+    pub fn from_locale_name(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let traditional = ["zh-tw", "zh-hk", "zh-mo", "zh-hant"];
+        if name == "pt" || name.starts_with("pt-") {
+            Language::PtBr
+        } else if traditional.iter().any(|prefix| name.starts_with(prefix)) {
+            Language::ZhTw
+        } else if name == "zh" || name.starts_with("zh-") {
+            Language::ZhCn
+        } else {
+            Language::En
+        }
+    }
+
+    /// The locale file's name, also used in text keys such as
+    /// `language.pt-BR`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::En => "en",
+            Language::PtBr => "pt-BR",
+            Language::ZhCn => "zh-CN",
+            Language::ZhTw => "zh-TW",
+        }
+    }
 }
 
 /// The text of one language, looked up by key.
@@ -21,6 +58,8 @@ impl Texts {
         let source = match language {
             Language::En => EN,
             Language::PtBr => PT_BR,
+            Language::ZhCn => ZH_CN,
+            Language::ZhTw => ZH_TW,
         };
         let map = serde_json::from_str(source).expect("embedded locale file is valid JSON");
         Self { map }
@@ -50,31 +89,59 @@ mod tests {
             .collect()
     }
 
+    const TRANSLATIONS: [(Language, &str); 3] = [
+        (Language::PtBr, PT_BR),
+        (Language::ZhCn, ZH_CN),
+        (Language::ZhTw, ZH_TW),
+    ];
+
     #[test]
     fn languages_have_the_same_keys() {
-        assert_eq!(keys(EN), keys(PT_BR));
+        for (language, source) in TRANSLATIONS {
+            assert_eq!(keys(EN), keys(source), "{language:?}");
+        }
     }
 
     #[test]
     fn languages_have_the_same_placeholders() {
         let en = Texts::load(Language::En);
-        let pt = Texts::load(Language::PtBr);
-        for key in keys(EN) {
-            assert_eq!(
-                placeholders(en.get(&key)),
-                placeholders(pt.get(&key)),
-                "{key}"
-            );
+        for (language, _) in TRANSLATIONS {
+            let other = Texts::load(language);
+            for key in keys(EN) {
+                let (expected, found) = (placeholders(en.get(&key)), placeholders(other.get(&key)));
+                assert_eq!(expected, found, "{language:?} {key}");
+            }
         }
     }
 
     #[test]
     fn looks_up_by_language() {
-        assert_eq!(
-            Texts::load(Language::PtBr).get("overlay.low_01"),
-            "0,1% low"
-        );
-        assert_eq!(Texts::load(Language::En).get("overlay.low_01"), "0.1% low");
+        let low = |language| Texts::load(language).get("overlay.low_01").to_string();
+        assert_eq!(low(Language::En), "0.1% low");
+        assert_eq!(low(Language::PtBr), "0,1% low");
+        assert_eq!(low(Language::ZhCn), "0.1%低帧");
+        assert_eq!(low(Language::ZhTw), "0.1%低幀");
+    }
+
+    #[test]
+    fn windows_language_names_map_to_the_closest_translation() {
+        let cases = [
+            ("pt-BR", Language::PtBr),
+            ("pt-PT", Language::PtBr),
+            ("zh-CN", Language::ZhCn),
+            ("zh-SG", Language::ZhCn),
+            ("zh-Hans-CN", Language::ZhCn),
+            ("zh-TW", Language::ZhTw),
+            ("zh-HK", Language::ZhTw),
+            ("zh-Hant-TW", Language::ZhTw),
+            ("en-US", Language::En),
+            ("de-DE", Language::En),
+            ("ptx", Language::En),
+            ("", Language::En),
+        ];
+        for (name, language) in cases {
+            assert_eq!(Language::from_locale_name(name), language, "{name}");
+        }
     }
 
     #[test]

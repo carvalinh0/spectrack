@@ -326,6 +326,7 @@ dependencies = [
  "ratatui-core",
  "spectrack-core",
  "spectrack-render",
+ "unicode-width",
 ]
 
 [[package]]

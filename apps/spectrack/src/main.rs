@@ -6,7 +6,7 @@
 //! menu. Until the tray icon (step 5), closing the console ends the program.
 
 use spectrack_core::frames::FrameWindow;
-use spectrack_core::i18n::Texts;
+use spectrack_core::i18n::{Language, Texts};
 use spectrack_core::settings::Settings;
 use spectrack_core::stats::Stats;
 use spectrack_core::theme::Theme;
@@ -34,6 +34,7 @@ fn main() -> std::io::Result<()> {
         theme: Theme::default(),
         fonts: Fonts::embedded(),
         stats: sample_stats(),
+        system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
     spectrack_platform::run(&mut app, MENU_KEY)
 }
@@ -45,11 +46,13 @@ struct Spectrack {
     theme: Theme,
     fonts: Fonts,
     stats: Stats,
+    /// Used while the language setting is automatic.
+    system_language: Language,
 }
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
-        let texts = Texts::load(self.settings.language);
+        let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
             &self.stats,
@@ -83,7 +86,7 @@ impl App for Spectrack {
                 row: (y / self.fonts.cell_height()) as u16,
             },
         };
-        let texts = Texts::load(self.settings.language);
+        let texts = self.texts();
         if let Some(menu) = &mut self.menu
             && menu.handle(input, &mut self.settings, &texts) == Action::Close
         {
@@ -93,6 +96,10 @@ impl App for Spectrack {
 }
 
 impl Spectrack {
+    fn texts(&self) -> Texts {
+        Texts::load(self.settings.language.unwrap_or(self.system_language))
+    }
+
     fn image(&self, screen: &Screen, alpha: u8) -> Image {
         let background = self.theme.background;
         let background = [background.0, background.1, background.2, alpha];

@@ -60,6 +60,10 @@ impl Font {
         self.ascent
     }
 
+    pub fn contains(&self, ch: char) -> bool {
+        self.glyphs.contains_key(&ch)
+    }
+
     /// The glyph's rows; a character the font lacks gets its `DEFAULT_CHAR`.
     pub fn glyph(&self, ch: char) -> &[u32] {
         self.glyphs
