@@ -2,8 +2,9 @@
 //! fixed list of choices, so the menu needs only "next" and a bad value
 //! cannot be entered.
 
-use crate::display::Layout;
+use crate::display::{self, COLORS, Item, Layout, TITLES, Title};
 use crate::i18n::Language;
+use crate::theme::Rgb;
 
 /// `None` is automatic: the language of Windows, as `Language::from_locale_name`
 /// maps it.
@@ -19,15 +20,16 @@ pub const LANGUAGES: [Option<Language>; 5] = [
 /// usual default of HWiNFO and Afterburner; faster costs CPU time.
 pub const UPDATE_INTERVALS_MS: [u32; 3] = [1000, 500, 250];
 
+/// `block` and `item` index `layout.blocks[block].items[item]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     Language,
     UpdateInterval,
-    /// Shows or hides `layout.blocks[block].items[item]`.
-    Item {
-        block: usize,
-        item: usize,
-    },
+    Shown { block: usize, item: usize },
+    Format { block: usize, item: usize },
+    Size { block: usize, item: usize },
+    Color { block: usize, item: usize },
+    Title { block: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,10 +58,76 @@ impl Settings {
             Setting::UpdateInterval => {
                 self.update_interval_ms = next(&UPDATE_INTERVALS_MS, self.update_interval_ms);
             }
-            Setting::Item { block, item } => {
-                self.layout.blocks[block].items[item].shown ^= true;
+            Setting::Shown { block, item } => self.item(block, item).shown ^= true,
+            Setting::Format { block, item } => {
+                let item = self.item(block, item);
+                item.format = next(display::formats(item.metric), item.format);
+            }
+            Setting::Size { block, item } => {
+                let item = self.item(block, item);
+                item.size = next(display::sizes(item.metric), item.size);
+            }
+            Setting::Color { block, item } => {
+                let item = self.item(block, item);
+                item.color = next(&color_choices(), item.color);
+            }
+            Setting::Title { block } => {
+                let block = &mut self.layout.blocks[block];
+                block.title = next(&TITLES, block.title);
             }
         }
+    }
+
+    /// Swaps the block with its neighbour above or below, staying put at the
+    /// ends. Returns where the block is now.
+    pub fn move_block(&mut self, block: usize, up: bool) -> usize {
+        let to = neighbour(block, up, self.layout.blocks.len());
+        self.layout.blocks.swap(block, to);
+        to
+    }
+
+    /// As `move_block`, for an item within its block.
+    pub fn move_item(&mut self, block: usize, item: usize, up: bool) -> usize {
+        let items = &mut self.layout.blocks[block].items;
+        let to = neighbour(item, up, items.len());
+        items.swap(item, to);
+        to
+    }
+
+    /// An empty text brings back the default label.
+    pub fn set_label(&mut self, block: usize, item: usize, text: &str) {
+        let text = text.trim();
+        self.item(block, item).label = (!text.is_empty()).then(|| text.to_string());
+    }
+
+    /// Typing a title chooses it; clearing it falls back to the short name.
+    pub fn set_custom_title(&mut self, block: usize, text: &str) {
+        let block = &mut self.layout.blocks[block];
+        block.custom_title = text.trim().to_string();
+        block.title = match (block.custom_title.is_empty(), block.title) {
+            (false, _) => Title::Custom,
+            (true, Title::Custom) => Title::Short,
+            (true, title) => title,
+        };
+    }
+
+    fn item(&mut self, block: usize, item: usize) -> &mut Item {
+        &mut self.layout.blocks[block].items[item]
+    }
+}
+
+/// The theme's color, then each of `COLORS`.
+fn color_choices() -> Vec<Option<Rgb>> {
+    std::iter::once(None)
+        .chain(COLORS.iter().map(|(_, rgb)| Some(*rgb)))
+        .collect()
+}
+
+fn neighbour(index: usize, up: bool, len: usize) -> usize {
+    if up {
+        index.saturating_sub(1)
+    } else {
+        (index + 1).min(len - 1)
     }
 }
 
@@ -75,6 +143,8 @@ fn next<T: Copy + PartialEq>(choices: &[T], current: T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display::{Format, Size};
+    use crate::reading::{Kind, Metric};
 
     #[test]
     fn choices_wrap_around() {
@@ -107,7 +177,7 @@ mod tests {
     #[test]
     fn an_item_toggles_alone() {
         let mut settings = Settings::default();
-        let gpu_temperature = Setting::Item { block: 2, item: 1 };
+        let gpu_temperature = Setting::Shown { block: 2, item: 1 };
         settings.cycle(gpu_temperature);
         let hidden: Vec<bool> = settings
             .layout
@@ -119,5 +189,83 @@ mod tests {
         assert!(!settings.layout.blocks[2].items[1].shown);
         settings.cycle(gpu_temperature);
         assert_eq!(settings.layout, Settings::default().layout);
+    }
+
+    #[test]
+    fn format_size_color_and_title_cycle_through_their_choices() {
+        let mut settings = Settings::default();
+        let (block, item) = (2, 0);
+        let gpu_usage = |s: &Settings| s.layout.blocks[block].items[item].clone();
+        let formats: Vec<Format> = (0..3)
+            .map(|_| {
+                settings.cycle(Setting::Format { block, item });
+                gpu_usage(&settings).format
+            })
+            .collect();
+        assert_eq!(
+            formats,
+            [Format::TextAndGraph, Format::Text, Format::TextAndBar]
+        );
+        settings.cycle(Setting::Size { block, item });
+        assert_eq!(gpu_usage(&settings).size, Size::Normal);
+        settings.cycle(Setting::Size { block: 0, item: 0 });
+        assert_eq!(settings.layout.blocks[0].items[0].size, Size::Normal);
+        let colors: Vec<Option<Rgb>> = (0..=COLORS.len())
+            .map(|_| {
+                settings.cycle(Setting::Color { block, item });
+                gpu_usage(&settings).color
+            })
+            .collect();
+        assert_eq!(colors[0], Some(COLORS[0].1));
+        assert_eq!(colors[COLORS.len()], None);
+        settings.cycle(Setting::Title { block });
+        assert_eq!(settings.layout.blocks[block].title, Title::Name);
+    }
+
+    #[test]
+    fn blocks_and_items_move_one_step_and_stop_at_the_ends() {
+        let mut settings = Settings::default();
+        let kinds = |s: &Settings| -> Vec<Kind> {
+            s.layout.blocks.iter().map(|b| b.component.kind).collect()
+        };
+        assert_eq!(settings.move_block(1, false), 2);
+        assert_eq!(
+            kinds(&settings),
+            [Kind::Frames, Kind::Gpu, Kind::Cpu, Kind::Memory]
+        );
+        assert_eq!(settings.move_block(0, true), 0);
+        assert_eq!(settings.move_block(3, false), 3);
+        let metrics = |s: &Settings| -> Vec<Metric> {
+            s.layout.blocks[2].items.iter().map(|i| i.metric).collect()
+        };
+        assert_eq!(settings.move_item(2, 1, true), 0);
+        assert_eq!(metrics(&settings), [Metric::Temperature, Metric::Usage]);
+        assert_eq!(settings.move_item(2, 0, true), 0);
+        assert_eq!(metrics(&settings), [Metric::Temperature, Metric::Usage]);
+    }
+
+    #[test]
+    fn typed_texts_set_and_clear_labels_and_titles() {
+        let mut settings = Settings::default();
+        settings.set_label(1, 1, "  Temp ");
+        assert_eq!(
+            settings.layout.blocks[1].items[1].label.as_deref(),
+            Some("Temp")
+        );
+        settings.set_label(1, 1, " ");
+        assert_eq!(settings.layout.blocks[1].items[1].label, None);
+
+        settings.set_custom_title(2, "GPU1");
+        assert_eq!(settings.layout.blocks[2].title, Title::Custom);
+        for _ in TITLES {
+            settings.cycle(Setting::Title { block: 2 });
+        }
+        assert_eq!(settings.layout.blocks[2].title, Title::Custom);
+        assert_eq!(settings.layout.blocks[2].custom_title, "GPU1");
+        settings.set_custom_title(2, "");
+        assert_eq!(settings.layout.blocks[2].title, Title::Short);
+        settings.cycle(Setting::Title { block: 3 });
+        settings.set_custom_title(3, "");
+        assert_eq!(settings.layout.blocks[3].title, Title::Name);
     }
 }

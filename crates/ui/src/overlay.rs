@@ -16,11 +16,11 @@ use spectrack_render::{LARGE_SCALE, Primitive, TextSize};
 
 /// Wide enough for the longest row, `VRAM  14.2 / 31.9 GB`, with room between
 /// label and values as in `infos.png`.
-const WIDTH: u16 = 30;
+pub(crate) const WIDTH: u16 = 30;
 /// Right edge of the middle column (fps of the lows, usage percent).
 const MIDDLE_END: u16 = 20;
 /// A longer title would run into the middle column, so it gets its own row.
-const LABEL_MAX: u16 = 12;
+pub(crate) const LABEL_MAX: u16 = 12;
 const GRAPH_ROWS: u16 = 2;
 
 pub fn overlay(
@@ -71,9 +71,10 @@ struct Row {
 }
 
 enum Line {
-    /// The large FPS, frame generation's fps and the frame time.
+    /// The FPS, frame generation's fps and the frame time.
     Header {
         fps: Option<(String, Rgb)>,
+        large: bool,
         generated: Option<String>,
         frame_time: Option<(String, Rgb)>,
     },
@@ -86,7 +87,11 @@ impl Line {
     fn height(&self) -> u16 {
         match self {
             Line::Graph(..) => GRAPH_ROWS,
-            Line::Header { fps: Some(_), .. } => LARGE_SCALE as u16,
+            Line::Header {
+                fps: Some(_),
+                large: true,
+                ..
+            } => LARGE_SCALE as u16,
             _ => 1,
         }
     }
@@ -95,9 +100,16 @@ impl Line {
         match self {
             Line::Header {
                 fps,
+                large,
                 generated,
                 frame_time,
-            } => primitives.extend(draw_header(buffer, y, fps, generated, frame_time, theme)),
+            } => {
+                let text_y = y + self.height() - 1;
+                if let Some((text, rgb)) = frame_time {
+                    put_right(buffer, WIDTH, text_y, text, *rgb);
+                }
+                primitives.extend(draw_fps(buffer, y, text_y, fps, *large, generated, theme));
+            }
             Line::Graph(heights, rgb) => primitives.push(Primitive::Graph {
                 area: Rect::new(0, y, WIDTH, GRAPH_ROWS),
                 heights: graph_heights(heights),
@@ -109,28 +121,33 @@ impl Line {
     }
 }
 
-fn draw_header(
+/// The FPS with frame generation's fps and "fps" after it on the header's
+/// bottom row. A large FPS is a primitive over the grid; a normal one is
+/// grid text.
+fn draw_fps(
     buffer: &mut Buffer,
     y: u16,
+    text_y: u16,
     fps: &Option<(String, Rgb)>,
+    large: bool,
     generated: &Option<String>,
-    frame_time: &Option<(String, Rgb)>,
     theme: &Theme,
 ) -> Option<Primitive> {
-    let text_y = y + LARGE_SCALE as u16 - 1;
-    if let Some((text, rgb)) = frame_time {
-        put_right(buffer, WIDTH, text_y, text, *rgb);
-    }
     let (fps, rgb) = fps.as_ref()?;
-    let large_width = width(fps) * LARGE_SCALE as u16;
-    let mut x = large_width + 1;
+    let scale = if large { LARGE_SCALE as u16 } else { 1 };
+    let fps_width = width(fps) * scale;
+    let mut x = fps_width + 1;
     if let Some(generated) = generated {
         put(buffer, x, text_y, generated, theme.frame_generation);
         x += width(generated) + 1;
     }
     put(buffer, x, text_y, "fps", theme.text);
+    if !large {
+        put(buffer, 0, text_y, fps, *rgb);
+        return None;
+    }
     Some(Primitive::Text {
-        area: Rect::new(0, y, large_width, LARGE_SCALE as u16),
+        area: Rect::new(0, y, fps_width, scale),
         text: fps.clone(),
         color: color(*rgb),
         size: TextSize::Large,
@@ -173,7 +190,11 @@ fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts)
     }
     let mut row: Option<Row> = None;
     for (item, reading) in shown {
-        let item_label = own_label(block.component, item.metric, texts).unwrap_or(&label);
+        let item_label = item
+            .label
+            .as_deref()
+            .or_else(|| own_label(block.component, item.metric, texts))
+            .unwrap_or(&label);
         place(&mut lines, &mut row, item_label, item, reading, theme);
     }
     lines.extend(row.map(Line::Row));
@@ -248,7 +269,8 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
     let mut lines = Vec::new();
     if fps.is_some() || frame_time.is_some() {
         lines.push(Line::Header {
-            fps: fps.filter(|_| large),
+            fps,
+            large,
             generated,
             frame_time,
         });
@@ -259,7 +281,8 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
         lines.push(Line::Graph(reading.history.clone(), theme.graph));
     }
     for (item, reading) in shown {
-        if let Some(label) = own_label(reading.component, item.metric, texts) {
+        let own = own_label(reading.component, item.metric, texts);
+        if let Some(label) = own.map(|own| item.label.as_deref().unwrap_or(own)) {
             let mut row = None;
             place(&mut lines, &mut row, label, item, reading, theme);
             lines.extend(row.map(Line::Row));
@@ -270,14 +293,15 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
 
 /// The block's name on screen; a missing detected name falls back to the
 /// short one.
-fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String {
+pub(crate) fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String {
     let short = || short_name(block.component, texts).to_string();
     match &block.title {
         Title::Short => short(),
         Title::Name => snapshot
             .name(block.component)
             .map_or_else(short, str::to_string),
-        Title::Custom(text) => text.clone(),
+        Title::Custom if block.custom_title.is_empty() => short(),
+        Title::Custom => block.custom_title.clone(),
         Title::Hidden => String::new(),
     }
 }
@@ -625,5 +649,29 @@ mod tests {
         assert_eq!(row(&screen, 7), values);
         assert_eq!(screen.buffer[(WIDTH - 1, 7)].fg, Color::Rgb(1, 2, 3));
         assert!(row(&screen, 8).starts_with("GPU"));
+    }
+
+    #[test]
+    fn a_label_gives_the_item_its_own_row_and_a_custom_title_replaces_the_short_one() {
+        let mut layout = Layout::default();
+        layout.blocks[0].items[3].label = Some("P1".into());
+        layout.blocks[1].items[1].label = Some("Temp".into());
+        layout.blocks[2].title = Title::Custom;
+        layout.blocks[2].custom_title = "GPU1".into();
+        let screen = screen_of(&sample(), &layout);
+        assert!(row(&screen, 4).starts_with("P1  "));
+        assert_eq!(row(&screen, 6), format!("CPU{}37%", " ".repeat(14)));
+        assert_eq!(row(&screen, 7), format!("Temp{}62 °C", " ".repeat(11)));
+        assert!(row(&screen, 8).starts_with("GPU1 "));
+    }
+
+    #[test]
+    fn a_normal_size_fps_stays_on_one_row_of_regular_text() {
+        let mut layout = Layout::default();
+        layout.blocks[0].items[0].size = Size::Normal;
+        let screen = screen_of(&sample(), &layout);
+        assert_eq!(text_of_size(&screen, TextSize::Large), None);
+        assert!(row(&screen, 0).starts_with("60 (119) fps"));
+        assert!(row(&screen, 0).ends_with("16.8 ms"));
     }
 }

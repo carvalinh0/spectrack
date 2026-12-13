@@ -51,6 +51,13 @@ impl Fonts {
         !self.regular.contains(ch) && self.cjk.contains(ch)
     }
 
+    /// Whether a typed character has a glyph. The Chinese font holds only the
+    /// characters of the locale files, so most typed Chinese is refused
+    /// rather than drawn blank.
+    pub fn can_draw(&self, ch: char) -> bool {
+        self.regular.contains(ch) || self.cjk.contains(ch)
+    }
+
     /// Pixels of one grid cell, to turn a click into a cell.
     pub fn cell_width(&self) -> u32 {
         self.regular.width()
@@ -358,12 +365,24 @@ mod tests {
         let needed: String = locales.chars().filter(|ch| !ch.is_whitespace()).collect();
         let fonts = Fonts::embedded();
         for font in [&fonts.regular, &fonts.small] {
-            for ch in needed.chars().chain("0123456789°—[]".chars()) {
+            for ch in needed.chars().chain("0123456789°—[]_".chars()) {
                 let font = if fonts.is_wide(ch) { &fonts.cjk } else { font };
                 assert!(font.contains(ch), "{ch}");
                 assert!(font.glyph(ch).iter().any(|row| *row != 0), "{ch}");
             }
             assert!(font.glyph(' ').iter().all(|row| *row == 0));
+        }
+    }
+
+    #[test]
+    fn only_characters_some_font_has_can_be_drawn() {
+        let fonts = Fonts::embedded();
+        for ch in ['a', 'ç', 'Ω', '设'] {
+            assert!(fonts.can_draw(ch), "{ch}");
+        }
+        // Not in the Unifont subset, and no emoji anywhere.
+        for ch in ['龍', '🎮'] {
+            assert!(!fonts.can_draw(ch), "{ch}");
         }
     }
 

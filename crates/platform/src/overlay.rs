@@ -16,14 +16,14 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_UP,
+    GetKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_BACK, VK_DOWN, VK_ESCAPE,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
     HTCAPTION, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_DESTROY,
+    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DESTROY,
     WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
@@ -66,6 +66,9 @@ pub enum Key {
     Right,
     Enter,
     Escape,
+    ShiftUp,
+    ShiftDown,
+    Backspace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +77,8 @@ pub enum Event {
     MenuKey,
     /// A key pressed in the menu.
     Key(Key),
+    /// A character typed in the menu, after the keyboard layout and any IME.
+    Char(char),
     /// A click in the menu, in its pixels at 100% scaling.
     Click { x: u32, y: u32 },
 }
@@ -161,7 +166,14 @@ impl Windows {
     fn event(&self, message: &MSG) -> Option<Event> {
         match message.message {
             WM_HOTKEY => Some(Event::MenuKey),
-            WM_KEYDOWN if message.hwnd == self.menu => key(message.wParam).map(Event::Key),
+            WM_KEYDOWN if message.hwnd == self.menu => {
+                key(message.wParam, shift_down()).map(Event::Key)
+            }
+            // Keys `key` takes never reach `TranslateMessage`, so the
+            // characters left are the typed ones; tab and the like are dropped.
+            WM_CHAR if message.hwnd == self.menu => char::from_u32(message.wParam as u32)
+                .filter(|ch| !ch.is_control())
+                .map(Event::Char),
             WM_LBUTTONDOWN if message.hwnd == self.menu => {
                 let (x, y) = client_point(message.lParam);
                 Some(Event::Click {
@@ -226,10 +238,19 @@ impl Windows {
     }
 }
 
-fn key(code: WPARAM) -> Option<Key> {
+fn shift_down() -> bool {
+    // SAFETY: plain query of this thread's keyboard state; the high bit is set
+    // while the key is down.
+    unsafe { GetKeyState(i32::from(VK_SHIFT)) < 0 }
+}
+
+fn key(code: WPARAM, shift: bool) -> Option<Key> {
     let key = match u16::try_from(code).ok()? {
+        VK_UP if shift => Key::ShiftUp,
+        VK_DOWN if shift => Key::ShiftDown,
         VK_UP => Key::Up,
         VK_DOWN => Key::Down,
+        VK_BACK => Key::Backspace,
         VK_LEFT => Key::Left,
         VK_RIGHT => Key::Right,
         VK_RETURN => Key::Enter,

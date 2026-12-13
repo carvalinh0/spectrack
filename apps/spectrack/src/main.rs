@@ -64,7 +64,7 @@ impl App for Spectrack {
         let menu = self
             .menu
             .as_ref()
-            .map(|menu| menu.screen(settings, theme, &texts, MENU_KEY_NAME));
+            .map(|menu| menu.screen(settings, &self.snapshot, theme, &texts, MENU_KEY_NAME));
         Frame {
             overlay: self.image(&overlay, theme.background_alpha),
             menu: menu.map(|menu| self.image(&menu, MENU_ALPHA)),
@@ -81,6 +81,8 @@ impl App for Spectrack {
                 return;
             }
             Event::Key(key) => input_of(key),
+            Event::Char(ch) if self.fonts.can_draw(ch) => Input::Char(ch),
+            Event::Char(_) => return,
             Event::Click { x, y } => Input::Click {
                 column: (x / self.fonts.cell_width()) as u16,
                 row: (y / self.fonts.cell_height()) as u16,
@@ -88,7 +90,7 @@ impl App for Spectrack {
         };
         let texts = self.texts();
         if let Some(menu) = &mut self.menu
-            && menu.handle(input, &mut self.settings, &texts) == Action::Close
+            && menu.handle(input, &mut self.settings, &self.snapshot, &texts) == Action::Close
         {
             self.menu = None;
         }
@@ -121,6 +123,9 @@ fn input_of(key: Key) -> Input {
         Key::Right => Input::Right,
         Key::Enter => Input::Enter,
         Key::Escape => Input::Escape,
+        Key::ShiftUp => Input::MoveUp,
+        Key::ShiftDown => Input::MoveDown,
+        Key::Backspace => Input::Backspace,
     }
 }
 
