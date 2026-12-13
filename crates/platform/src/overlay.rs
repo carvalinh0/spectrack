@@ -24,8 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCAPTION, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DESTROY,
-    WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCHITTEST,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 /// Keeps the overlay off the monitor's outermost pixels when it snaps.
@@ -81,11 +81,15 @@ pub enum Event {
     Char(char),
     /// A click in the menu, in its pixels at 100% scaling.
     Click { x: u32, y: u32 },
+    /// The pointer moved over the menu, in the same pixels as `Click`.
+    Hover { x: u32, y: u32 },
 }
 
 pub trait App {
     fn frame(&mut self) -> Frame;
-    fn handle(&mut self, event: Event);
+    /// Returns whether the windows must be drawn again. The pointer moves
+    /// many times a second, so a move that changes nothing should say no.
+    fn handle(&mut self, event: Event) -> bool;
 }
 
 /// Runs until the overlay window is closed. `menu_key` is a virtual-key code
@@ -148,8 +152,9 @@ impl Windows {
             }
             match self.event(&message) {
                 Some(event) => {
-                    app.handle(event);
-                    self.show(app.frame())?;
+                    if app.handle(event) {
+                        self.show(app.frame())?;
+                    }
                 }
                 // SAFETY: `message` came from `GetMessageW`.
                 None => unsafe {
@@ -161,7 +166,7 @@ impl Windows {
         Ok(())
     }
 
-    /// Hotkeys, keys and clicks for the app; everything else goes to the
+    /// Hotkeys, keys, clicks and pointer moves for the app; everything else goes to the
     /// window procedures.
     fn event(&self, message: &MSG) -> Option<Event> {
         match message.message {
@@ -177,6 +182,13 @@ impl Windows {
             WM_LBUTTONDOWN if message.hwnd == self.menu => {
                 let (x, y) = client_point(message.lParam);
                 Some(Event::Click {
+                    x: x / self.scale,
+                    y: y / self.scale,
+                })
+            }
+            WM_MOUSEMOVE if message.hwnd == self.menu => {
+                let (x, y) = client_point(message.lParam);
+                Some(Event::Hover {
                     x: x / self.scale,
                     y: y / self.scale,
                 })

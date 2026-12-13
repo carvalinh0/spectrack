@@ -86,35 +86,52 @@ impl App for Spectrack {
         }
     }
 
-    fn handle(&mut self, event: Event) {
+    fn handle(&mut self, event: Event) -> bool {
         let input = match event {
             Event::MenuKey => {
                 self.menu = match self.menu {
                     Some(_) => None,
                     None => Some(Menu::default()),
                 };
-                return;
+                return true;
             }
             Event::Key(key) => input_of(key),
             Event::Char(ch) if self.fonts.can_draw(ch) => Input::Char(ch),
-            Event::Char(_) => return,
-            Event::Click { x, y } => Input::Click {
-                column: (x / self.fonts.cell_width()) as u16,
-                row: (y / self.fonts.cell_height()) as u16,
-            },
+            Event::Char(_) => return false,
+            Event::Click { x, y } => {
+                let (column, row) = self.cell_at(x, y);
+                Input::Click { column, row }
+            }
+            Event::Hover { x, y } => {
+                let (column, row) = self.cell_at(x, y);
+                Input::Hover { column, row }
+            }
         };
         let texts = self.texts();
-        if let Some(menu) = &mut self.menu
-            && menu.handle(input, &mut self.settings, &self.snapshot, &texts) == Action::Close
-        {
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        // Only a pointer move is compared: it is the one that comes in floods.
+        let before = matches!(input, Input::Hover { .. }).then(|| menu.clone());
+        if menu.handle(input, &mut self.settings, &self.snapshot, &texts) == Action::Close {
             self.menu = None;
+            return true;
         }
+        before.is_none_or(|before| before != *menu)
     }
 }
 
 impl Spectrack {
     fn texts(&self) -> Texts {
         Texts::load(self.settings.language.unwrap_or(self.system_language))
+    }
+
+    /// The menu cell under a point in the menu's pixels.
+    fn cell_at(&self, x: u32, y: u32) -> (u16, u16) {
+        (
+            (x / self.fonts.cell_width()) as u16,
+            (y / self.fonts.cell_height()) as u16,
+        )
     }
 
     fn image(&self, screen: &Screen, alpha: u8, opacity: Opacity) -> Image {
