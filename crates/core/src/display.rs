@@ -1,5 +1,5 @@
 //! What the overlay shows and how, in the spirit of Afterburner's settings:
-//! one block per component, and per metric whether it is shown, its format,
+//! one block per component, and per metric whether it is shown, its graph,
 //! color and size. A block keeps a component's metrics together, so another
 //! component's line never falls between them.
 
@@ -7,12 +7,17 @@ use crate::reading::{Component, Kind, Metric};
 use crate::theme::Rgb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Text,
-    /// The text with the thin colored line of `infos.png` under its row.
-    TextAndBar,
-    /// The text with a graph of recent values under its row.
-    TextAndGraph,
+/// What is drawn with a value's text, which is always shown.
+pub enum Graph {
+    None,
+    /// The thin colored line of `infos.png` under its row.
+    UsageLine,
+    /// The row filled to the value behind its text, as a bar.
+    UsageFill,
+    /// Recent values as vertical bars under the row.
+    Bars,
+    /// Recent values as a line under the row.
+    Line,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +58,7 @@ pub const COLORS: [(&str, Rgb); 7] = [
 pub struct Item {
     pub metric: Metric,
     pub shown: bool,
-    pub format: Format,
+    pub graph: Graph,
     pub size: Size,
     /// Overrides the theme's value color.
     pub color: Option<Rgb>,
@@ -63,11 +68,11 @@ pub struct Item {
 }
 
 impl Item {
-    pub const fn new(metric: Metric, format: Format) -> Self {
+    pub const fn new(metric: Metric, graph: Graph) -> Self {
         Self {
             metric,
             shown: true,
-            format,
+            graph,
             size: Size::Normal,
             color: None,
             label: None,
@@ -84,13 +89,19 @@ pub struct Block {
     pub items: Vec<Item>,
 }
 
-/// The formats the overlay can draw for a metric. A bar needs a known
-/// maximum and a graph needs history, so FPS and the lows are text only.
-pub fn formats(metric: Metric) -> &'static [Format] {
+/// The graphs the overlay can draw for a metric. A usage line or fill needs
+/// a known maximum and a graph needs history, so FPS and the lows have none.
+pub fn graphs(metric: Metric) -> &'static [Graph] {
     match metric {
-        Metric::Usage | Metric::Memory => &[Format::Text, Format::TextAndBar, Format::TextAndGraph],
-        Metric::FrameTime | Metric::Temperature => &[Format::Text, Format::TextAndGraph],
-        Metric::Fps | Metric::FrameGeneration | Metric::Low1 | Metric::Low01 => &[Format::Text],
+        Metric::Usage | Metric::Memory => &[
+            Graph::None,
+            Graph::UsageLine,
+            Graph::UsageFill,
+            Graph::Bars,
+            Graph::Line,
+        ],
+        Metric::FrameTime | Metric::Temperature => &[Graph::None, Graph::Bars, Graph::Line],
+        Metric::Fps | Metric::FrameGeneration | Metric::Low1 | Metric::Low01 => &[Graph::None],
     }
 }
 
@@ -127,21 +138,21 @@ impl Default for Layout {
         };
         let fps = Item {
             size: Size::Large,
-            ..Item::new(Metric::Fps, Format::Text)
+            ..Item::new(Metric::Fps, Graph::None)
         };
-        let usage = || Item::new(Metric::Usage, Format::TextAndBar);
-        let temperature = || Item::new(Metric::Temperature, Format::Text);
-        let memory = || Item::new(Metric::Memory, Format::TextAndBar);
+        let usage = || Item::new(Metric::Usage, Graph::UsageLine);
+        let temperature = || Item::new(Metric::Temperature, Graph::None);
+        let memory = || Item::new(Metric::Memory, Graph::UsageLine);
         Self {
             blocks: vec![
                 block(
                     Kind::Frames,
                     vec![
                         fps,
-                        Item::new(Metric::FrameGeneration, Format::Text),
-                        Item::new(Metric::FrameTime, Format::TextAndGraph),
-                        Item::new(Metric::Low1, Format::Text),
-                        Item::new(Metric::Low01, Format::Text),
+                        Item::new(Metric::FrameGeneration, Graph::None),
+                        Item::new(Metric::FrameTime, Graph::Bars),
+                        Item::new(Metric::Low1, Graph::None),
+                        Item::new(Metric::Low01, Graph::None),
                     ],
                 ),
                 block(Kind::Cpu, vec![usage(), temperature()]),
@@ -174,11 +185,17 @@ mod tests {
     }
 
     #[test]
-    fn default_formats_and_sizes_are_among_the_offered_choices() {
+    fn default_graphs_and_sizes_are_among_the_offered_choices() {
         for item in Layout::default().blocks.iter().flat_map(|b| &b.items) {
-            assert!(formats(item.metric).contains(&item.format), "{item:?}");
+            assert!(graphs(item.metric).contains(&item.graph), "{item:?}");
             assert!(sizes(item.metric).contains(&item.size), "{item:?}");
         }
+        assert_eq!(graphs(Metric::Memory).len(), 5);
+        assert_eq!(
+            graphs(Metric::Temperature),
+            [Graph::None, Graph::Bars, Graph::Line]
+        );
+        assert_eq!(graphs(Metric::Low1), [Graph::None]);
         assert_eq!(sizes(Metric::Usage), [Size::Normal]);
         assert!(!takes_label(Metric::Fps) && takes_label(Metric::Low1));
     }

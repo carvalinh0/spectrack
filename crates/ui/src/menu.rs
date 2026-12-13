@@ -11,7 +11,7 @@ use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
-use spectrack_core::display::{self, COLORS, Format, Item, Layout, Size, Title};
+use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Kind, Metric, Snapshot, Support};
 use spectrack_core::settings::{Setting, Settings};
@@ -422,8 +422,8 @@ fn page_rows(target: Target, layout: &Layout) -> Vec<Row> {
             let offered = [
                 (true, Row::Setting(Setting::Shown { block, item })),
                 (
-                    display::formats(metric).len() > 1,
-                    Row::Setting(Setting::Format { block, item }),
+                    display::graphs(metric).len() > 1,
+                    Row::Setting(Setting::Graph { block, item }),
                 ),
                 (
                     display::sizes(metric).len() > 1,
@@ -511,7 +511,7 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::Language => "setting.language",
         Setting::UpdateInterval => "setting.update_interval",
         Setting::Shown { .. } => "page.shown",
-        Setting::Format { .. } => "page.format",
+        Setting::Graph { .. } => "page.graph",
         Setting::Size { .. } => "page.size",
         Setting::Color { .. } => "page.color",
         Setting::Title { .. } => "page.title",
@@ -577,7 +577,7 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::Language => "setting.language.description",
         Setting::UpdateInterval => "setting.update_interval.description",
         Setting::Shown { .. } => "setting.section.description",
-        Setting::Format { .. } => "description.format",
+        Setting::Graph { .. } => "description.graph",
         Setting::Size { .. } => "description.size",
         Setting::Color { .. } => "description.color",
         Setting::Title { .. } => "description.title",
@@ -623,7 +623,7 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
         Setting::Language => return language_value(settings, texts),
         Setting::UpdateInterval => return format!("{} ms", settings.update_interval_ms),
         Setting::Shown { block, item } => return on_off(item_of(layout, block, item).shown, texts),
-        Setting::Format { block, item } => format_key(item_of(layout, block, item).format),
+        Setting::Graph { block, item } => graph_key(item_of(layout, block, item).graph),
         Setting::Size { block, item } => size_key(item_of(layout, block, item).size),
         Setting::Color { block, item } => color_key(item_of(layout, block, item).color),
         Setting::Title { block } => title_key(layout.blocks[block].title),
@@ -645,13 +645,15 @@ fn on_off(on: bool, texts: &Texts) -> String {
         .to_string()
 }
 
-fn format_key(format: Format) -> String {
-    let name = match format {
-        Format::Text => "text",
-        Format::TextAndBar => "text_and_bar",
-        Format::TextAndGraph => "text_and_graph",
+fn graph_key(graph: Graph) -> String {
+    let name = match graph {
+        Graph::None => "none",
+        Graph::UsageLine => "usage_line",
+        Graph::UsageFill => "usage_fill",
+        Graph::Bars => "bars",
+        Graph::Line => "line",
     };
-    format!("format.{name}")
+    format!("graph.{name}")
 }
 
 fn size_key(size: Size) -> String {
@@ -898,6 +900,32 @@ mod tests {
     }
 
     #[test]
+    fn every_description_fits_its_row_in_every_language() {
+        // The description row does not wrap, so a longer text is cut.
+        let locales = [
+            include_str!("../../core/locales/en.json"),
+            include_str!("../../core/locales/pt-BR.json"),
+            include_str!("../../core/locales/zh-CN.json"),
+            include_str!("../../core/locales/zh-TW.json"),
+        ];
+        let descriptions = locales
+            .iter()
+            .flat_map(|source| source.lines())
+            .filter_map(|line| {
+                let (key, text) = line.trim().split_once("\": \"")?;
+                let is_description =
+                    key.starts_with("\"description.") || key.ends_with(".description");
+                is_description.then(|| text.trim_end_matches(',').trim_end_matches('"'))
+            });
+        let mut count = 0;
+        for text in descriptions {
+            assert!(width(text) <= WIDTH, "{} > {WIDTH}: {text}", width(text));
+            count += 1;
+        }
+        assert!(count > 40, "{count}");
+    }
+
+    #[test]
     fn a_page_offers_only_the_choices_of_its_metric_and_esc_goes_back() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(
@@ -915,12 +943,9 @@ mod tests {
         inputs.extend([Input::Enter, Input::Down, Input::Enter]);
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
-        assert_eq!(labels(&screen, 4), ["Show", "Format", "Color", "Label"]);
-        assert!(row(&screen, ROWS_TOP + 1).ends_with("text and graph"));
-        assert_eq!(
-            settings.layout.blocks[1].items[0].format,
-            Format::TextAndGraph
-        );
+        assert_eq!(labels(&screen, 4), ["Show", "Graph", "Color", "Label"]);
+        assert!(row(&screen, ROWS_TOP + 1).ends_with("usage bar"));
+        assert_eq!(settings.layout.blocks[1].items[0].graph, Graph::UsageFill);
 
         press(&mut menu, &mut settings, &[Input::Escape]);
         assert_eq!((menu.row, menu.page), (CPU_USAGE_ROW, None));
