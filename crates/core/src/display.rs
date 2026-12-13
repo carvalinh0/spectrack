@@ -19,7 +19,8 @@ pub enum Graph {
     Bars,
     /// Recent values as a line under the row.
     Line,
-    /// One horizontal bar per thread, stacked.
+    /// Each thread's number and usage as text, with a horizontal usage bar
+    /// behind it.
     StackedBars,
 }
 

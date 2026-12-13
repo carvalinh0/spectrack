@@ -22,11 +22,11 @@ const MIDDLE_END: u16 = 20;
 /// A longer title would run into the middle column, so it gets its own row.
 pub(crate) const LABEL_MAX: u16 = 12;
 const GRAPH_ROWS: u16 = 2;
-/// Threads per row of the text grid: `" 0  37%"` takes 7 columns, so four fit.
-const THREADS_PER_ROW: usize = 4;
-/// Stacked thread bars per row: 2 px bars with a 1 px gap fill a 24 px row.
-const STACKED_PER_ROW: usize = 8;
-const GRID_CELL: u16 = 7;
+/// Threads per row of the text grid. Four `"10 100%"` cells with a column
+/// between them need 31 columns, one more than `WIDTH`; the user chose three
+/// per row with the `%` kept (2026-12-13).
+const THREADS_PER_ROW: usize = 3;
+const GRID_CELL: u16 = WIDTH / THREADS_PER_ROW as u16;
 
 pub fn overlay(
     snapshot: &Snapshot,
@@ -85,8 +85,9 @@ enum Line {
         frame_time: Option<(String, Rgb)>,
     },
     Graph(Vec<f32>, Rgb, GraphStyle),
-    /// Per-thread usage as text, `THREADS_PER_ROW` to a row.
-    Grid(Vec<f32>, Rgb),
+    /// Per-thread usage as text, `THREADS_PER_ROW` to a row, with a usage fill
+    /// in the second color behind each cell when there is one.
+    Grid(Vec<f32>, Rgb, Option<Rgb>),
     Title(String),
     Row(Row),
 }
@@ -94,9 +95,8 @@ enum Line {
 impl Line {
     fn height(&self) -> u16 {
         match self {
-            Line::Graph(values, _, GraphStyle::Rows) => rows_for(values.len(), STACKED_PER_ROW),
             Line::Graph(..) => GRAPH_ROWS,
-            Line::Grid(values, _) => rows_for(values.len(), THREADS_PER_ROW),
+            Line::Grid(values, ..) => values.len().div_ceil(THREADS_PER_ROW).max(1) as u16,
             Line::Header {
                 fps: Some(_),
                 large: true,
@@ -124,12 +124,14 @@ impl Line {
                 area: Rect::new(0, y, WIDTH, self.height()),
                 heights: match style {
                     GraphStyle::Bars | GraphStyle::Line => graph_heights(heights),
-                    GraphStyle::Columns | GraphStyle::Rows => heights.clone(),
+                    GraphStyle::Columns => heights.clone(),
                 },
                 color: color(*rgb),
                 style: *style,
             }),
-            Line::Grid(values, rgb) => draw_grid(buffer, y, values, *rgb, theme),
+            Line::Grid(values, rgb, fill) => {
+                primitives.extend(draw_grid(buffer, y, values, (*rgb, *fill), theme))
+            }
             Line::Title(text) => put(buffer, 0, y, text, theme.strong),
             Line::Row(row) => primitives.extend(draw_row(buffer, y, row, theme)),
         }
@@ -295,32 +297,44 @@ fn thread_line(item: &Item, reading: &Reading, theme: &Theme) -> Line {
         Some(Value::List(values)) => values.clone(),
         _ => Vec::new(),
     };
-    let fractions = values.iter().map(|value| value / 100.0).collect();
     let accent = accent(reading.component.kind, theme);
+    let rgb = item.color.unwrap_or(theme.value);
     match item.graph {
-        Graph::Bars => Line::Graph(fractions, accent, GraphStyle::Columns),
-        Graph::StackedBars => Line::Graph(fractions, accent, GraphStyle::Rows),
-        _ => Line::Grid(values, item.color.unwrap_or(theme.value)),
+        Graph::Bars => {
+            let fractions = values.iter().map(|value| value / 100.0).collect();
+            Line::Graph(fractions, accent, GraphStyle::Columns)
+        }
+        Graph::StackedBars => Line::Grid(values, rgb, Some(accent)),
+        _ => Line::Grid(values, rgb, None),
     }
 }
 
-/// Each thread's number, then its usage right-aligned in its cell. No value
-/// at all shows a dash.
-fn draw_grid(buffer: &mut Buffer, y: u16, values: &[f32], rgb: Rgb, theme: &Theme) {
+/// Each thread's number, then its usage right-aligned in its cell. The first
+/// column of a cell stays blank so neighbours and their fills never touch.
+/// No value at all shows a dash.
+fn draw_grid(
+    buffer: &mut Buffer,
+    y: u16,
+    values: &[f32],
+    (rgb, fill): (Rgb, Option<Rgb>),
+    theme: &Theme,
+) -> Vec<Primitive> {
     if values.is_empty() {
         put(buffer, 0, y, MISSING, rgb);
     }
+    let mut fills = Vec::new();
     for (index, value) in values.iter().enumerate() {
         let x = (index % THREADS_PER_ROW) as u16 * GRID_CELL;
         let row = y + (index / THREADS_PER_ROW) as u16;
-        put(buffer, x, row, &format!("{index:>2}"), theme.text);
+        put(buffer, x + 1, row, &format!("{index:>2}"), theme.text);
         let text = with_unit(format::whole(Some(*value)), "%");
         put_right(buffer, x + GRID_CELL, row, &text, rgb);
+        fills.extend(fill.map(|accent| Primitive::Fill {
+            area: Rect::new(x + 1, row, GRID_CELL - 1, 1),
+            segments: vec![(value / 100.0, color(accent))],
+        }));
     }
-}
-
-fn rows_for(count: usize, per_row: usize) -> u16 {
-    count.div_ceil(per_row).max(1) as u16
+    fills
 }
 
 fn graph_style(graph: Graph) -> GraphStyle {
@@ -802,10 +816,15 @@ mod tests {
         assert!(row(&screen, 9).starts_with("GPU"));
     }
 
-    /// The sample with six CPU threads, shown in `graph`'s form.
+    /// Eleven threads, so two-digit numbers show up.
+    const THREADS: [f32; 11] = [
+        37.0, 12.0, 80.0, 5.0, 100.0, 9.0, 0.0, 50.0, 25.0, 64.0, 7.0,
+    ];
+
+    /// The sample with `THREADS`, shown in `graph`'s form.
     fn threads_screen(graph: Graph) -> Screen {
         let mut snapshot = sample();
-        let values = vec![37.0, 12.0, 80.0, 5.0, 100.0, 9.0];
+        let values = THREADS.to_vec();
         let threads = reading(Kind::Cpu, Metric::ThreadUsage, Some(Value::List(values)));
         snapshot.readings.push(threads);
         let mut layout = Layout::default();
@@ -827,17 +846,32 @@ mod tests {
         graphs.collect()
     }
 
-    #[test]
-    fn threads_as_text_fill_four_per_row_under_the_cpu() {
-        let screen = threads_screen(Graph::None);
-        assert_eq!(row(&screen, 7), " 0  37% 1  12% 2  80% 3   5%");
-        assert_eq!(row(&screen, 8), " 4 100% 5   9%");
-        assert!(row(&screen, 9).starts_with("GPU"));
+    fn fills(screen: &Screen) -> Vec<(Rect, Vec<(f32, Color)>)> {
+        let fills = screen.primitives.iter().filter_map(|p| match p {
+            Primitive::Fill { area, segments } => Some((*area, segments.clone())),
+            _ => None,
+        });
+        fills.collect()
+    }
+
+    fn assert_thread_text(screen: &Screen) {
+        assert_eq!(row(screen, 7), "  0    37%  1    12%  2    80%");
+        assert_eq!(row(screen, 8), "  3     5%  4   100%  5     9%");
+        assert_eq!(row(screen, 9), "  6     0%  7    50%  8    25%");
+        assert_eq!(row(screen, 10), "  9    64% 10     7%");
+        assert!(row(screen, 11).starts_with("GPU"));
     }
 
     #[test]
-    fn threads_as_bars_are_usage_fractions_in_columns_or_stacked_rows() {
-        let fractions = vec![0.37, 0.12, 0.8, 0.05, 1.0, 0.09];
+    fn threads_as_text_fill_three_per_row_under_the_cpu() {
+        let screen = threads_screen(Graph::None);
+        assert_thread_text(&screen);
+        assert_eq!(fills(&screen), []);
+    }
+
+    #[test]
+    fn threads_as_bars_are_usage_fractions_in_columns() {
+        let fractions: Vec<f32> = THREADS.iter().map(|value| value / 100.0).collect();
         let columns = threads_screen(Graph::Bars);
         let area = Rect::new(0, 7, WIDTH, GRAPH_ROWS);
         assert_eq!(
@@ -845,13 +879,18 @@ mod tests {
             (area, &fractions, GraphStyle::Columns)
         );
         assert!(row(&columns, 9).starts_with("GPU"));
-        let stacked = threads_screen(Graph::StackedBars);
-        let area = Rect::new(0, 7, WIDTH, 1);
-        assert_eq!(
-            graph_areas(&stacked)[1],
-            (area, &fractions, GraphStyle::Rows)
-        );
-        assert!(row(&stacked, 8).starts_with("GPU"));
+    }
+
+    #[test]
+    fn stacked_threads_are_the_text_with_a_usage_fill_behind_each_cell() {
+        let screen = threads_screen(Graph::StackedBars);
+        assert_thread_text(&screen);
+        let cpu = color(Theme::default().cpu);
+        let fills = fills(&screen);
+        assert_eq!(fills.len(), THREADS.len());
+        assert_eq!(fills[0], (Rect::new(1, 7, 9, 1), vec![(0.37, cpu)]));
+        assert_eq!(fills[4], (Rect::new(11, 8, 9, 1), vec![(1.0, cpu)]));
+        assert_eq!(fills[10], (Rect::new(11, 10, 9, 1), vec![(0.07, cpu)]));
     }
 
     #[test]
