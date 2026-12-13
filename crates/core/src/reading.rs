@@ -37,6 +37,8 @@ pub enum Metric {
     Temperature,
     /// Used and total memory; for a GPU, `part` is the game's share.
     Memory,
+    /// Usage of each hardware thread in percent, as `Value::List`.
+    ThreadUsage,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,8 @@ pub enum Value {
         total: f32,
         part: Option<f32>,
     },
+    /// One value per part of a component, such as each CPU thread.
+    List(Vec<f32>),
 }
 
 /// Whether a metric can be read here, and if not, what is missing.
