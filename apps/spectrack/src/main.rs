@@ -1,15 +1,18 @@
 //! The executable. Data flows: sensors and frame times (`platform`)
 //! → `core` → `ui` grid → `render` → overlay window.
 //!
-//! For now it shows the overlay with sample data: fixed sensor values, and
-//! FPS and lows computed by `core` from sample frame times.
+//! For now the overlay shows sample data: fixed sensor values, and FPS and
+//! lows computed by `core` from sample frame times. F10 opens the settings
+//! menu. Until the tray icon (step 5), closing the console ends the program.
 
 use spectrack_core::frames::FrameWindow;
 use spectrack_core::i18n::Texts;
 use spectrack_core::settings::Settings;
 use spectrack_core::stats::Stats;
 use spectrack_core::theme::Theme;
+use spectrack_platform::{App, Event, Frame, Image, Key};
 use spectrack_render::Fonts;
+use spectrack_ui::{Action, Input, Menu, Screen};
 
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
 const GRAPH_FRAMES: usize = 110;
@@ -17,30 +20,101 @@ const GRAPH_FRAMES: usize = 110;
 /// About 31 s at 60 fps, a little more than the lows' window.
 const SAMPLE_FRAMES: usize = 1900;
 
+/// Virtual-key code of F10, the default menu key, and its name on screen.
+const MENU_KEY: u16 = 0x79;
+const MENU_KEY_NAME: &str = "F10";
+
+/// The menu is read closely, and `configurações.png` is opaque.
+const MENU_ALPHA: u8 = 255;
+
 fn main() -> std::io::Result<()> {
-    let theme = Theme::default();
-    let settings = Settings::default();
-    let texts = Texts::load(settings.language);
-    let screen = spectrack_ui::overlay(&sample_stats(), &settings.sections, &theme, &texts, "F10");
-    let background = theme.background;
-    let background = [
-        background.0,
-        background.1,
-        background.2,
-        theme.background_alpha,
-    ];
-    let canvas = spectrack_render::draw(
-        &screen.buffer,
-        &screen.primitives,
-        &Fonts::embedded(),
-        background,
-    );
-    spectrack_platform::show_layered_window(
-        "Spectrack",
-        &canvas.pixels,
-        canvas.width,
-        canvas.height,
-    )
+    let mut app = Spectrack {
+        settings: Settings::default(),
+        menu: None,
+        theme: Theme::default(),
+        fonts: Fonts::embedded(),
+        stats: sample_stats(),
+    };
+    spectrack_platform::run(&mut app, MENU_KEY)
+}
+
+struct Spectrack {
+    settings: Settings,
+    /// `None` while the menu is closed.
+    menu: Option<Menu>,
+    theme: Theme,
+    fonts: Fonts,
+    stats: Stats,
+}
+
+impl App for Spectrack {
+    fn frame(&mut self) -> Frame {
+        let texts = Texts::load(self.settings.language);
+        let (settings, theme) = (&self.settings, &self.theme);
+        let overlay = spectrack_ui::overlay(
+            &self.stats,
+            &settings.sections,
+            theme,
+            &texts,
+            MENU_KEY_NAME,
+        );
+        let menu = self
+            .menu
+            .as_ref()
+            .map(|menu| menu.screen(settings, theme, &texts, MENU_KEY_NAME));
+        Frame {
+            overlay: self.image(&overlay, theme.background_alpha),
+            menu: menu.map(|menu| self.image(&menu, MENU_ALPHA)),
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        let input = match event {
+            Event::MenuKey => {
+                self.menu = match self.menu {
+                    Some(_) => None,
+                    None => Some(Menu::default()),
+                };
+                return;
+            }
+            Event::Key(key) => input_of(key),
+            Event::Click { x, y } => Input::Click {
+                column: (x / self.fonts.cell_width()) as u16,
+                row: (y / self.fonts.cell_height()) as u16,
+            },
+        };
+        let texts = Texts::load(self.settings.language);
+        if let Some(menu) = &mut self.menu
+            && menu.handle(input, &mut self.settings, &texts) == Action::Close
+        {
+            self.menu = None;
+        }
+    }
+}
+
+impl Spectrack {
+    fn image(&self, screen: &Screen, alpha: u8) -> Image {
+        let background = self.theme.background;
+        let background = [background.0, background.1, background.2, alpha];
+        let canvas =
+            spectrack_render::draw(&screen.buffer, &screen.primitives, &self.fonts, background);
+        Image {
+            pixels: canvas.pixels,
+            width: canvas.width,
+            height: canvas.height,
+        }
+    }
+}
+
+fn input_of(key: Key) -> Input {
+    match key {
+        Key::Up => Input::Up,
+        Key::Down => Input::Down,
+        Key::Left => Input::Left,
+        Key::Right => Input::Right,
+        Key::Enter => Input::Enter,
+        Key::Escape => Input::Escape,
+    }
 }
 
 /// Plausible numbers for a 60 fps game: fixed sensors, and frame times with a

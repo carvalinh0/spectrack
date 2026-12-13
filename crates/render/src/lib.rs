@@ -40,11 +40,12 @@ impl Fonts {
         }
     }
 
-    fn cell_width(&self) -> u32 {
+    /// Pixels of one grid cell, to turn a click into a cell.
+    pub fn cell_width(&self) -> u32 {
         self.regular.width()
     }
 
-    fn cell_height(&self) -> u32 {
+    pub fn cell_height(&self) -> u32 {
         self.regular.height() + LINE_STRIP
     }
 }

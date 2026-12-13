@@ -1,43 +1,30 @@
-//! A borderless, always-on-top window with per-pixel transparency, drawn
-//! with `UpdateLayeredWindow` from the RGBA canvas of `spectrack-render`.
+//! Borderless, always-on-top windows with per-pixel transparency, drawn with
+//! `UpdateLayeredWindow` from straight RGBA pixels.
 
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HDC,
     ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HTCAPTION,
-    IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SetForegroundWindow,
-    ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_DESTROY, WM_KEYDOWN,
-    WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, IDC_ARROW, LoadCursorW, RegisterClassW, ULW_ALPHA, UpdateLayeredWindow,
+    WINDOW_EX_STYLE, WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_POPUP,
 };
 
-/// Where the window first appears, in screen pixels from the top-left.
-const START_POSITION: i32 = 40;
-
-/// Shows `pixels` (straight RGBA, row by row) until Esc is pressed or the
-/// window is closed. Dragging anywhere in it moves it.
-pub fn show_layered_window(
-    title: &str,
-    pixels: &[[u8; 4]],
-    width: u32,
-    height: u32,
-) -> io::Result<()> {
-    let class = wide("SpectrackLayeredWindow");
-    let title = wide(title);
+/// Creates a hidden layered popup of its own window class.
+pub fn create(class_name: &str, procedure: WNDPROC, style: WINDOW_EX_STYLE) -> io::Result<HWND> {
+    let class = wide(class_name);
     // SAFETY: every pointer passed lives until the call returns; the class
     // and window are created and used on this thread only.
     let window = unsafe {
         let instance = GetModuleHandleW(null());
         let class_info = WNDCLASSW {
-            lpfnWndProc: Some(window_proc),
+            lpfnWndProc: procedure,
             hInstance: instance,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
@@ -47,14 +34,14 @@ pub fn show_layered_window(
             return Err(io::Error::last_os_error());
         }
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST,
+            WS_EX_LAYERED | style,
             class.as_ptr(),
-            title.as_ptr(),
+            class.as_ptr(),
             WS_POPUP,
-            START_POSITION,
-            START_POSITION,
-            width as i32,
-            height as i32,
+            0,
+            0,
+            0,
+            0,
             null_mut(),
             null_mut(),
             instance,
@@ -64,19 +51,7 @@ pub fn show_layered_window(
     if window.is_null() {
         return Err(io::Error::last_os_error());
     }
-    update(window, pixels, width, height)?;
-    // SAFETY: `window` is a live window owned by this thread, and `message`
-    // outlives every call that writes to it.
-    unsafe {
-        ShowWindow(window, SW_SHOW);
-        SetForegroundWindow(window);
-        let mut message: MSG = std::mem::zeroed();
-        while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-    }
-    Ok(())
+    Ok(window)
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -89,7 +64,9 @@ fn premultiplied_bgra([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     [scale(b), scale(g), scale(r), a]
 }
 
-fn update(window: HWND, pixels: &[[u8; 4]], width: u32, height: u32) -> io::Result<()> {
+/// Shows `pixels` (straight RGBA, row by row) as the window's new content and
+/// size; the position stays.
+pub fn update(window: HWND, pixels: &[[u8; 4]], width: u32, height: u32) -> io::Result<()> {
     // SAFETY: the screen DC is released and the memory DC and bitmap are
     // deleted before returning; the bitmap is selected out first.
     unsafe {
@@ -164,30 +141,6 @@ fn draw_into(
         }
     }
     Ok(())
-}
-
-unsafe extern "system" fn window_proc(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    // SAFETY: called by Windows on this thread with a live window handle.
-    unsafe {
-        match message {
-            // Reporting the caption everywhere lets the user drag the window.
-            WM_NCHITTEST => HTCAPTION as LRESULT,
-            WM_KEYDOWN if wparam == usize::from(VK_ESCAPE) => {
-                DestroyWindow(window);
-                0
-            }
-            WM_DESTROY => {
-                PostQuitMessage(0);
-                0
-            }
-            _ => DefWindowProcW(window, message, wparam, lparam),
-        }
-    }
 }
 
 #[cfg(test)]

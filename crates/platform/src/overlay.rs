@@ -1,0 +1,429 @@
+//! The overlay and the settings menu as two layered windows driven by one
+//! loop. While the menu is closed the overlay takes neither the mouse nor the
+//! focus, so the game keeps both. The menu key opens the menu, which takes
+//! the focus and gives it back when it closes (user ruling, 2026-12-13).
+//! With the menu open the overlay can be dragged, and it snaps to the
+//! nearest corner of its monitor when dropped.
+
+use crate::layered_window;
+use std::io;
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
+    VK_RIGHT, VK_UP,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
+    HTCAPTION, HWND_TOPMOST, MSG, PostQuitMessage, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_NCHITTEST, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
+};
+
+/// Keeps the overlay off the monitor's outermost pixels when it snaps.
+const SNAP_MARGIN: i32 = 8;
+
+/// Windows' reference DPI, 100% scaling.
+const BASE_DPI: u32 = 96;
+
+const MENU_HOTKEY_ID: i32 = 1;
+
+/// Topmost, out of the taskbar and the Alt+Tab list.
+const BASE_STYLE: WINDOW_EX_STYLE = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+/// The overlay never activates, and lets clicks through while the menu is
+/// closed.
+const OVERLAY_STYLE: WINDOW_EX_STYLE = BASE_STYLE | WS_EX_NOACTIVATE;
+
+/// Straight RGBA pixels, row by row, at 100% scaling.
+pub struct Image {
+    pub pixels: Vec<[u8; 4]>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What both windows show; no menu means it is closed.
+pub struct Frame {
+    pub overlay: Image,
+    pub menu: Option<Image>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Escape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The menu key, pressed anywhere.
+    MenuKey,
+    /// A key pressed in the menu.
+    Key(Key),
+    /// A click in the menu, in its pixels at 100% scaling.
+    Click { x: u32, y: u32 },
+}
+
+pub trait App {
+    fn frame(&mut self) -> Frame;
+    fn handle(&mut self, event: Event);
+}
+
+/// Runs until the overlay window is closed. `menu_key` is a virtual-key code
+/// registered as a global hotkey; it fails when another program holds it.
+pub fn run(app: &mut dyn App, menu_key: u16) -> io::Result<()> {
+    // SAFETY: plain call; without it Windows stretches the bitmap font blurry.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // SAFETY: plain query.
+    let scale = pixel_scale(unsafe { GetDpiForSystem() });
+    let overlay = layered_window::create(
+        "SpectrackOverlay",
+        Some(overlay_proc),
+        OVERLAY_STYLE | WS_EX_TRANSPARENT,
+    )?;
+    let menu = layered_window::create("SpectrackMenu", Some(menu_proc), BASE_STYLE)?;
+    // SAFETY: plain call; the hotkey belongs to this thread's queue.
+    if unsafe {
+        RegisterHotKey(
+            null_mut(),
+            MENU_HOTKEY_ID,
+            MOD_NOREPEAT,
+            u32::from(menu_key),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut windows = Windows {
+        overlay,
+        menu,
+        scale,
+        menu_open: false,
+        game: null_mut(),
+    };
+    let result = windows.run(app);
+    // SAFETY: plain call for the hotkey registered above.
+    unsafe { UnregisterHotKey(null_mut(), MENU_HOTKEY_ID) };
+    result
+}
+
+struct Windows {
+    overlay: HWND,
+    menu: HWND,
+    scale: u32,
+    menu_open: bool,
+    /// The window that had the focus before the menu took it.
+    game: HWND,
+}
+
+impl Windows {
+    fn run(&mut self, app: &mut dyn App) -> io::Result<()> {
+        self.show(app.frame())?;
+        // SAFETY: `message` outlives every call that writes to it.
+        let mut message: MSG = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; the windows belong to this thread.
+        while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
+            match self.event(&message) {
+                Some(event) => {
+                    app.handle(event);
+                    self.show(app.frame())?;
+                }
+                // SAFETY: `message` came from `GetMessageW`.
+                None => unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Hotkeys, keys and clicks for the app; everything else goes to the
+    /// window procedures.
+    fn event(&self, message: &MSG) -> Option<Event> {
+        match message.message {
+            WM_HOTKEY => Some(Event::MenuKey),
+            WM_KEYDOWN if message.hwnd == self.menu => key(message.wParam).map(Event::Key),
+            WM_LBUTTONDOWN if message.hwnd == self.menu => {
+                let (x, y) = client_point(message.lParam);
+                Some(Event::Click {
+                    x: x / self.scale,
+                    y: y / self.scale,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn show(&mut self, frame: Frame) -> io::Result<()> {
+        draw(self.overlay, &frame.overlay, self.scale)?;
+        snap(self.overlay);
+        // SAFETY: live window of this thread.
+        unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };
+        match frame.menu {
+            Some(image) => {
+                draw(self.menu, &image, self.scale)?;
+                if !self.menu_open {
+                    self.open_menu();
+                }
+            }
+            None if self.menu_open => self.close_menu(),
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn open_menu(&mut self) {
+        self.menu_open = true;
+        // SAFETY: live windows of this thread. The hotkey that opened the
+        // menu lets this process take the foreground.
+        unsafe {
+            self.game = GetForegroundWindow();
+            center_on_monitor_of(self.menu, self.overlay);
+            ShowWindow(self.menu, SW_SHOW);
+            SetForegroundWindow(self.menu);
+            set_style(self.overlay, OVERLAY_STYLE);
+        }
+    }
+
+    fn close_menu(&mut self) {
+        self.menu_open = false;
+        // SAFETY: live windows of this thread; `game` may have closed, and
+        // then `SetForegroundWindow` fails harmlessly.
+        unsafe {
+            set_style(self.overlay, OVERLAY_STYLE | WS_EX_TRANSPARENT);
+            ShowWindow(self.menu, SW_HIDE);
+            SetForegroundWindow(self.game);
+        }
+    }
+}
+
+fn key(code: WPARAM) -> Option<Key> {
+    let key = match u16::try_from(code).ok()? {
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_RETURN => Key::Enter,
+        VK_ESCAPE => Key::Escape,
+        _ => return None,
+    };
+    Some(key)
+}
+
+/// The signed client coordinates packed in a mouse message, clamped to the
+/// window.
+fn client_point(lparam: LPARAM) -> (u32, u32) {
+    let x = (lparam & 0xFFFF) as u16 as i16;
+    let y = ((lparam >> 16) & 0xFFFF) as u16 as i16;
+    (x.max(0) as u32, y.max(0) as u32)
+}
+
+/// Integer upscaling keeps the bitmap font sharp: 2x from 200%, 3x from
+/// 300%; between them the overlay stays at the smaller whole size.
+fn pixel_scale(dpi: u32) -> u32 {
+    (dpi / BASE_DPI).max(1)
+}
+
+fn draw(window: HWND, image: &Image, scale: u32) -> io::Result<()> {
+    if scale == 1 {
+        return layered_window::update(window, &image.pixels, image.width, image.height);
+    }
+    let scaled = upscale(image, scale);
+    layered_window::update(window, &scaled.pixels, scaled.width, scaled.height)
+}
+
+/// Nearest neighbour: each pixel becomes a `scale` x `scale` block.
+fn upscale(image: &Image, scale: u32) -> Image {
+    let (width, height) = (image.width * scale, image.height * scale);
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x / scale, y / scale)))
+        .map(|(x, y)| image.pixels[(y * image.width + x) as usize])
+        .collect();
+    Image {
+        pixels,
+        width,
+        height,
+    }
+}
+
+/// The top-left that puts `window` in the corner of `monitor` nearest to the
+/// window's centre, `SNAP_MARGIN` from the edges.
+fn corner(window: RECT, monitor: RECT) -> (i32, i32) {
+    let (width, height) = (window.right - window.left, window.bottom - window.top);
+    let left_half = window.left + window.right < monitor.left + monitor.right;
+    let top_half = window.top + window.bottom < monitor.top + monitor.bottom;
+    let x = if left_half {
+        monitor.left + SNAP_MARGIN
+    } else {
+        monitor.right - SNAP_MARGIN - width
+    };
+    let y = if top_half {
+        monitor.top + SNAP_MARGIN
+    } else {
+        monitor.bottom - SNAP_MARGIN - height
+    };
+    (x, y)
+}
+
+fn snap(window: HWND) {
+    let (Some(rect), Some(monitor)) = (window_rect(window), monitor_rect(window)) else {
+        return;
+    };
+    let (x, y) = corner(rect, monitor);
+    move_to(window, x, y);
+}
+
+fn center_on_monitor_of(window: HWND, anchor: HWND) {
+    let (Some(rect), Some(monitor)) = (window_rect(window), monitor_rect(anchor)) else {
+        return;
+    };
+    let x = (monitor.left + monitor.right - (rect.right - rect.left)) / 2;
+    let y = (monitor.top + monitor.bottom - (rect.bottom - rect.top)) / 2;
+    move_to(window, x, y);
+}
+
+fn window_rect(window: HWND) -> Option<RECT> {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: `rect` is writable for the call.
+    (unsafe { GetWindowRect(window, &mut rect) } != 0).then_some(rect)
+}
+
+/// The whole monitor, taskbar included: games in fullscreen cover it.
+fn monitor_rect(window: HWND) -> Option<RECT> {
+    // SAFETY: MONITORINFO is plain data; `cbSize` is set before the call.
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcMonitor)
+    }
+}
+
+fn move_to(window: HWND, x: i32, y: i32) {
+    // SAFETY: live window of this thread.
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// # Safety
+/// `window` must be a live window of this thread.
+unsafe fn set_style(window: HWND, style: WINDOW_EX_STYLE) {
+    // SAFETY: guaranteed by the caller. Layered must stay set, or the
+    // window loses its content.
+    unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, (style | WS_EX_LAYERED) as isize) };
+}
+
+unsafe extern "system" fn overlay_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: called by Windows on this thread with a live window handle.
+    unsafe {
+        match message {
+            // Reporting the caption everywhere lets the user drag it while
+            // it takes the mouse, that is, while the menu is open.
+            WM_NCHITTEST => HTCAPTION as LRESULT,
+            WM_EXITSIZEMOVE => {
+                snap(window);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+}
+
+unsafe extern "system" fn menu_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: called by Windows on this thread with a live window handle.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn snaps_to_the_nearest_corner() {
+        let monitor = rect(0, 0, 2560, 1440);
+        let near_top_left = rect(300, 200, 630, 464);
+        assert_eq!(corner(near_top_left, monitor), (8, 8));
+        let near_bottom_right = rect(2000, 1000, 2330, 1264);
+        assert_eq!(corner(near_bottom_right, monitor), (2222, 1168));
+        let second_monitor = rect(2560, 0, 4480, 1080);
+        let near_its_top_right = rect(4000, 100, 4330, 364);
+        assert_eq!(corner(near_its_top_right, second_monitor), (4142, 8));
+    }
+
+    #[test]
+    fn scale_is_whole_and_at_least_one() {
+        assert_eq!(pixel_scale(96), 1);
+        assert_eq!(pixel_scale(144), 1);
+        assert_eq!(pixel_scale(192), 2);
+        assert_eq!(pixel_scale(288), 3);
+        assert_eq!(pixel_scale(72), 1);
+    }
+
+    #[test]
+    fn upscale_repeats_each_pixel_in_a_block() {
+        let (a, b) = ([1, 2, 3, 4], [5, 6, 7, 8]);
+        let image = Image {
+            pixels: vec![a, b],
+            width: 2,
+            height: 1,
+        };
+        let scaled = upscale(&image, 2);
+        assert_eq!((scaled.width, scaled.height), (4, 2));
+        assert_eq!(scaled.pixels, vec![a, a, b, b, a, a, b, b]);
+    }
+
+    #[test]
+    fn clicks_are_signed_and_clamped() {
+        assert_eq!(client_point(0x0020_0010), (16, 32));
+        assert_eq!(client_point(0xFFFF_0005), (5, 0));
+    }
+}
