@@ -60,6 +60,36 @@ pub const COLORS: [(&str, Rgb); 7] = [
     ("white", Rgb(0xE6, 0xE9, 0xEA)),
 ];
 
+/// GPU metrics newer than `infos.png`, hidden at first, in the menu's order.
+pub(crate) const GPU_EXTRAS: [Metric; 26] = [
+    Metric::CoreClock,
+    Metric::MemoryClock,
+    Metric::Power,
+    Metric::PowerLimit,
+    Metric::Limiters,
+    Metric::FanSpeed,
+    Metric::FanRpm,
+    Metric::MemoryControllerUsage,
+    Metric::EncoderUsage,
+    Metric::DecoderUsage,
+    Metric::BusUsage,
+    Metric::BusThroughput,
+    Metric::PcieLink,
+    Metric::PcieReplays,
+    Metric::EccErrors,
+    Metric::Engine3d,
+    Metric::EngineCompute,
+    Metric::EngineCopy,
+    Metric::EngineDecode,
+    Metric::EngineEncode,
+    Metric::GameEngine3d,
+    Metric::GameEngineCompute,
+    Metric::GameEngineCopy,
+    Metric::GameEngineDecode,
+    Metric::GameEngineEncode,
+    Metric::GameSharedMemory,
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// Where the value is read; in a block of one component, that component.
@@ -113,21 +143,29 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
         ],
         Metric::FrameTime | Metric::Temperature => &[Graph::None, Graph::Bars, Graph::Line],
         Metric::ThreadUsage => &[Graph::None, Graph::Bars, Graph::StackedBars],
-        Metric::Fps
-        | Metric::FrameGeneration
-        | Metric::Low1
-        | Metric::Low01
-        | Metric::DisplayLatency
-        | Metric::ClickLatency
-        | Metric::PcLatency
-        | Metric::GpuBusy
-        | Metric::PresentMode
-        | Metric::DroppedFrames
-        | Metric::Executable
-        | Metric::FileVersion
-        | Metric::GraphicsApi => &[Graph::None],
+        metric if PERCENT.contains(&metric) => &[Graph::None, Graph::UsageLine, Graph::UsageFill],
+        _ => &[Graph::None],
     }
 }
+
+/// Percentages without history, so only a line or fill can show them.
+const PERCENT: [Metric; 15] = [
+    Metric::MemoryControllerUsage,
+    Metric::EncoderUsage,
+    Metric::DecoderUsage,
+    Metric::BusUsage,
+    Metric::PowerLimit,
+    Metric::Engine3d,
+    Metric::EngineCompute,
+    Metric::EngineCopy,
+    Metric::EngineDecode,
+    Metric::EngineEncode,
+    Metric::GameEngine3d,
+    Metric::GameEngineCompute,
+    Metric::GameEngineCopy,
+    Metric::GameEngineDecode,
+    Metric::GameEngineEncode,
+];
 
 /// Only the FPS has a large form, as in `infos.png`.
 pub fn sizes(metric: Metric) -> &'static [Size] {
@@ -260,7 +298,11 @@ impl Default for Layout {
                 ]
             }),
             block(Kind::Cpu, &|c| vec![usage(c), temperature(c), threads(c)]),
-            block(Kind::Gpu, &|c| vec![usage(c), temperature(c), memory(c)]),
+            block(Kind::Gpu, &|c| {
+                let mut items = vec![usage(c), temperature(c), memory(c)];
+                items.extend(GPU_EXTRAS.map(|metric| text(c, metric)));
+                items
+            }),
             block(Kind::Memory, &|c| vec![memory(c)]),
             block(Kind::Program, &|c| {
                 vec![
@@ -304,7 +346,7 @@ mod tests {
                 Kind::Spectrack
             ]
         );
-        assert_eq!(shown.len(), 22);
+        assert_eq!(shown.len(), 22 + GPU_EXTRAS.len());
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
@@ -316,22 +358,23 @@ mod tests {
             .filter(|i| !i.shown)
             .map(|i| i.metric)
             .collect();
-        assert_eq!(
-            hidden,
-            [
-                Metric::DisplayLatency,
-                Metric::ClickLatency,
-                Metric::PcLatency,
-                Metric::GpuBusy,
-                Metric::PresentMode,
-                Metric::DroppedFrames,
-                Metric::ThreadUsage,
-                Metric::Executable,
-                Metric::FileVersion,
-                Metric::GraphicsApi,
-                Metric::FileVersion
-            ]
-        );
+        let mut expected = vec![
+            Metric::DisplayLatency,
+            Metric::ClickLatency,
+            Metric::PcLatency,
+            Metric::GpuBusy,
+            Metric::PresentMode,
+            Metric::DroppedFrames,
+            Metric::ThreadUsage,
+        ];
+        expected.extend(GPU_EXTRAS);
+        expected.extend([
+            Metric::Executable,
+            Metric::FileVersion,
+            Metric::GraphicsApi,
+            Metric::FileVersion,
+        ]);
+        assert_eq!(hidden, expected);
     }
 
     #[test]
@@ -421,7 +464,8 @@ mod tests {
         });
         layout.blocks.retain(|b| b.component.is_none());
         let offered = layout.addable(0);
-        assert_eq!(offered.len(), 22 + 3 - 1);
+        // The second GPU brings its 3 default items and its extras.
+        assert_eq!(offered.len(), 22 + 3 - 1 + 2 * GPU_EXTRAS.len());
         assert!(offered.iter().all(|item| item.shown));
         let has = |component, metric| {
             offered

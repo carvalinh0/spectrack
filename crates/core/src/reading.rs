@@ -63,6 +63,50 @@ pub enum Metric {
     FileVersion,
     /// Such as "D3D12", as `Value::Text`.
     GraphicsApi,
+    /// How busy the memory controller is, in percent ("FB" in Afterburner).
+    MemoryControllerUsage,
+    EncoderUsage,
+    DecoderUsage,
+    /// PCIe traffic in the busier direction over what the link carries at
+    /// its maximum generation and width, in percent.
+    BusUsage,
+    /// PCIe traffic both ways, in MB/s.
+    BusThroughput,
+    /// In MHz.
+    CoreClock,
+    /// In MHz, as the driver reports it.
+    MemoryClock,
+    /// Board power in watts.
+    Power,
+    /// Board power over the enforced limit, in percent.
+    PowerLimit,
+    /// Each fan in percent, as `Value::List`.
+    FanSpeed,
+    /// Each fan in RPM, as `Value::List`.
+    FanRpm,
+    /// What holds the clocks back, as `Value::Labels`.
+    Limiters,
+    /// Current and maximum generation and width, as `Value::Text`.
+    PcieLink,
+    /// PCIe packets sent again since the driver started.
+    PcieReplays,
+    /// Memory errors since the driver started; GeForce cards report none.
+    EccErrors,
+    /// Busiest engine of each type, every process summed, in percent.
+    Engine3d,
+    EngineCompute,
+    EngineCopy,
+    EngineDecode,
+    EngineEncode,
+    /// The same, only the program in focus.
+    GameEngine3d,
+    GameEngineCompute,
+    GameEngineCopy,
+    GameEngineDecode,
+    GameEngineEncode,
+    /// System memory the program in focus uses as video memory, in GB:
+    /// what no longer fit in VRAM.
+    GameSharedMemory,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +120,8 @@ pub enum Value {
     /// One value per part of a component, such as each CPU thread.
     List(Vec<f32>),
     Text(String),
+    /// Locale keys the screen translates, such as `limiter.power`.
+    Labels(Vec<&'static str>),
 }
 
 /// Whether a metric can be read here, and if not, what is missing.

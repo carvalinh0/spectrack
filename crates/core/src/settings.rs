@@ -504,7 +504,10 @@ mod tests {
         assert_eq!(settings.layout.blocks[2].items[1], gpu_temperature);
 
         settings.delete_item(2, 1);
-        assert_eq!(settings.layout.blocks[2].items.len(), 2);
+        assert_eq!(
+            settings.layout.blocks[2].items.len(),
+            2 + display::GPU_EXTRAS.len()
+        );
         settings.delete_block(0);
         assert_eq!(settings.layout.blocks.len(), 6);
         assert_eq!(
