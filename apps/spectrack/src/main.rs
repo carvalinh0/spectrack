@@ -184,10 +184,14 @@ fn sample_snapshot(frames: &FrameWindow, lows: Lows) -> Snapshot {
         history: frames.latest(GRAPH_FRAMES),
         ..number(Kind::Frames, Metric::FrameTime, summary.frame_time_ms)
     };
+    let text = |kind: Kind, metric: Metric, text: &str| {
+        reading(kind, metric, Some(Value::Text(text.to_string())))
+    };
     Snapshot {
         names: vec![
             (Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into()),
             (Component::first(Kind::Gpu), "GeForce RTX 4070 SUPER".into()),
+            (Component::first(Kind::Program), "Cyberpunk 2077".into()),
         ],
         readings: vec![
             number(Kind::Frames, Metric::Fps, summary.fps),
@@ -213,6 +217,14 @@ fn sample_snapshot(frames: &FrameWindow, lows: Lows) -> Snapshot {
             number(Kind::Gpu, Metric::Temperature, Some(71.0)),
             memory(Kind::Gpu, 8.1, 12.0, Some(6.8)),
             memory(Kind::Memory, 14.2, 31.9, None),
+            text(Kind::Program, Metric::Executable, "Cyberpunk2077.exe"),
+            text(Kind::Program, Metric::FileVersion, "2.21.0.0"),
+            text(Kind::Program, Metric::GraphicsApi, "D3D12"),
+            text(
+                Kind::Spectrack,
+                Metric::FileVersion,
+                env!("CARGO_PKG_VERSION"),
+            ),
         ],
     }
 }

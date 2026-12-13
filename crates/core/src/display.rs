@@ -106,7 +106,13 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
         ],
         Metric::FrameTime | Metric::Temperature => &[Graph::None, Graph::Bars, Graph::Line],
         Metric::ThreadUsage => &[Graph::None, Graph::Bars, Graph::StackedBars],
-        Metric::Fps | Metric::FrameGeneration | Metric::Low1 | Metric::Low01 => &[Graph::None],
+        Metric::Fps
+        | Metric::FrameGeneration
+        | Metric::Low1
+        | Metric::Low01
+        | Metric::Executable
+        | Metric::FileVersion
+        | Metric::GraphicsApi => &[Graph::None],
     }
 }
 
@@ -181,6 +187,10 @@ impl Default for Layout {
             shown: false,
             ..Item::new(Metric::ThreadUsage, Graph::Bars)
         };
+        let text = |metric| Item {
+            shown: false,
+            ..Item::new(metric, Graph::None)
+        };
         Self {
             blocks: vec![
                 block(
@@ -196,6 +206,15 @@ impl Default for Layout {
                 block(Kind::Cpu, vec![usage(), temperature(), threads]),
                 block(Kind::Gpu, vec![usage(), temperature(), memory()]),
                 block(Kind::Memory, vec![memory()]),
+                block(
+                    Kind::Program,
+                    vec![
+                        text(Metric::Executable),
+                        text(Metric::FileVersion),
+                        text(Metric::GraphicsApi),
+                    ],
+                ),
+                block(Kind::Spectrack, vec![text(Metric::FileVersion)]),
             ],
         }
     }
@@ -214,8 +233,18 @@ mod tests {
             .flat_map(|b| b.items.iter().map(|i| (b.component.kind, i.metric)))
             .collect();
         let kinds: Vec<Kind> = layout.blocks.iter().map(|b| b.component.kind).collect();
-        assert_eq!(kinds, [Kind::Frames, Kind::Cpu, Kind::Gpu, Kind::Memory]);
-        assert_eq!(shown.len(), 12);
+        assert_eq!(
+            kinds,
+            [
+                Kind::Frames,
+                Kind::Cpu,
+                Kind::Gpu,
+                Kind::Memory,
+                Kind::Program,
+                Kind::Spectrack
+            ]
+        );
+        assert_eq!(shown.len(), 16);
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
@@ -227,7 +256,16 @@ mod tests {
             .filter(|i| !i.shown)
             .map(|i| i.metric)
             .collect();
-        assert_eq!(hidden, [Metric::ThreadUsage]);
+        assert_eq!(
+            hidden,
+            [
+                Metric::ThreadUsage,
+                Metric::Executable,
+                Metric::FileVersion,
+                Metric::GraphicsApi,
+                Metric::FileVersion
+            ]
+        );
     }
 
     #[test]
@@ -248,7 +286,9 @@ mod tests {
                 first(Kind::Cpu),
                 first(Kind::Gpu),
                 second,
-                first(Kind::Memory)
+                first(Kind::Memory),
+                first(Kind::Program),
+                first(Kind::Spectrack)
             ]
         );
         // The new block starts from the defaults, not from the edited first GPU.
@@ -261,6 +301,13 @@ mod tests {
         layout.blocks.retain(|b| b.component.kind != Kind::Cpu);
         layout.add_detected(&[Component::first(Kind::Cpu)]);
         assert_eq!(layout.blocks.last().unwrap().component.kind, Kind::Cpu);
+    }
+
+    #[test]
+    fn program_texts_have_no_graph() {
+        for metric in [Metric::Executable, Metric::FileVersion, Metric::GraphicsApi] {
+            assert_eq!(graphs(metric), [Graph::None]);
+        }
     }
 
     #[test]

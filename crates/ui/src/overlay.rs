@@ -205,9 +205,15 @@ fn block_lines(block: &Block, snapshot: &Snapshot, theme: &Theme, texts: &Texts)
     if block.component.kind == Kind::Frames {
         return frame_lines(&shown, theme, texts);
     }
+    // Else a block with every metric hidden would still show its title.
+    if shown.is_empty() {
+        return Vec::new();
+    }
     let mut lines = Vec::new();
     let mut label = title(block, snapshot, texts);
-    if width(&label) > LABEL_MAX {
+    // Every program row has its own label, so the name heads them on its own.
+    let own_line = block.component.kind == Kind::Program && !label.is_empty();
+    if own_line || width(&label) > LABEL_MAX {
         lines.push(Line::Title(std::mem::take(&mut label)));
     }
     let mut row: Option<Row> = None;
@@ -424,6 +430,8 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Cpu => texts.get("overlay.cpu"),
         Kind::Gpu => texts.get("overlay.gpu"),
         Kind::Memory => texts.get("overlay.ram"),
+        Kind::Program => texts.get("overlay.program"),
+        Kind::Spectrack => texts.get("overlay.spectrack"),
     }
 }
 
@@ -433,6 +441,9 @@ fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str
         (_, Metric::Low1) => Some(texts.get("overlay.low_1")),
         (_, Metric::Low01) => Some(texts.get("overlay.low_01")),
         (Kind::Gpu, Metric::Memory) => Some(texts.get("overlay.vram")),
+        (Kind::Program, Metric::Executable) => Some(texts.get("overlay.executable")),
+        (Kind::Program, Metric::FileVersion) => Some(texts.get("overlay.version")),
+        (Kind::Program, Metric::GraphicsApi) => Some(texts.get("overlay.api")),
         _ => None,
     }
 }
@@ -459,6 +470,12 @@ fn slots(reading: &Reading) -> Slots {
         }
         (Metric::Memory, None) => Slots::Wide(format!("{} GB", format::pair(None, None))),
         (Metric::Temperature, _) => Slots::One(with_unit(format::whole(number(reading)), " °C")),
+        (Metric::Executable | Metric::FileVersion | Metric::GraphicsApi, value) => {
+            Slots::Wide(match value {
+                Some(Value::Text(text)) => text.clone(),
+                _ => MISSING.to_string(),
+            })
+        }
         _ => Slots::One(with_unit(format::whole(number(reading)), "%")),
     }
 }
@@ -495,6 +512,8 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         Kind::Cpu => theme.cpu,
         Kind::Gpu => theme.gpu,
         Kind::Memory => theme.ram,
+        // Text only: no line or graph is offered for them.
+        Kind::Program | Kind::Spectrack => theme.value,
     }
 }
 
@@ -929,6 +948,52 @@ mod tests {
         let named = screen_of(&snapshot, &layout);
         assert_eq!(row(&named, 9), "Radeon RX 7600");
         assert!(row(&named, 7).starts_with("GPU1 "));
+    }
+
+    fn with_program_info() -> Snapshot {
+        let text =
+            |kind, metric, value: &str| reading(kind, metric, Some(Value::Text(value.to_string())));
+        let mut snapshot = sample();
+        let program = component(Kind::Program);
+        snapshot.names.push((program, "Cyberpunk 2077".into()));
+        snapshot.readings.extend([
+            text(Kind::Program, Metric::Executable, "Cyberpunk2077.exe"),
+            text(Kind::Program, Metric::FileVersion, "2.21.0.0"),
+            text(Kind::Program, Metric::GraphicsApi, "D3D12"),
+            text(Kind::Spectrack, Metric::FileVersion, "2026.3.1"),
+        ]);
+        snapshot
+    }
+
+    #[test]
+    fn program_info_starts_hidden() {
+        let hidden = screen(&with_program_info());
+        let height = hidden.buffer.area.height;
+        assert!((0..height).all(|y| !row(&hidden, y).contains("Program")));
+    }
+
+    #[test]
+    fn program_info_shows_its_name_then_labeled_text_rows() {
+        let snapshot = with_program_info();
+        let mut layout = Layout::default();
+        for block in &mut layout.blocks[4..] {
+            block.items.iter_mut().for_each(|item| item.shown = true);
+        }
+        let shown = screen_of(&snapshot, &layout);
+        assert_eq!(row(&shown, 10), "Program");
+        let rows = [
+            ("exe", "Cyberpunk2077.exe"),
+            ("version", "2.21.0.0"),
+            ("API", "D3D12"),
+            ("Spectrack", "2026.3.1"),
+        ];
+        for (y, (label, value)) in (11..).zip(rows) {
+            let text = row(&shown, y);
+            assert!(text.starts_with(&format!("{label} ")), "{text}");
+            assert!(text.ends_with(&format!(" {value}")), "{text}");
+        }
+        layout.blocks[4].title = Title::Name;
+        assert_eq!(row(&screen_of(&snapshot, &layout), 10), "Cyberpunk 2077");
     }
 
     #[test]
