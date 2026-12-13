@@ -266,7 +266,9 @@ fn component_lines(
             .as_deref()
             .or_else(|| own_label(item.component, item.metric, texts))
             .unwrap_or(&label);
-        place(&mut lines, &mut row, item_label, item, reading, theme);
+        place(
+            &mut lines, &mut row, item_label, item, reading, theme, texts,
+        );
     }
     lines.extend(row.map(Line::Row));
     lines
@@ -298,9 +300,10 @@ fn place(
     item: &Item,
     reading: &Reading,
     theme: &Theme,
+    texts: &Texts,
 ) {
     let value_rgb = item.color.unwrap_or(theme.value);
-    let slots = slots(reading);
+    let slots = slots(reading, texts);
     let fits = row
         .as_ref()
         .is_some_and(|r| r.label == label && fits(r, &slots));
@@ -447,7 +450,7 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
         let own = own_label(reading.component, item.metric, texts);
         if let Some(label) = own.map(|own| item.label.as_deref().unwrap_or(own)) {
             let mut row = None;
-            place(&mut lines, &mut row, label, item, reading, theme);
+            place(&mut lines, &mut row, label, item, reading, theme, texts);
             lines.extend(row.map(Line::Row));
         }
     }
@@ -506,8 +509,40 @@ fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str
         (Kind::Program, Metric::Executable) => Some(texts.get("overlay.executable")),
         (Kind::Program, Metric::FileVersion) => Some(texts.get("overlay.version")),
         (Kind::Program, Metric::GraphicsApi) => Some(texts.get("overlay.api")),
-        _ => None,
+        (_, metric) => gpu_label_key(metric).map(|key| texts.get(key)),
     }
+}
+
+/// Metrics that share a key share a row when they fit, such as the bus
+/// percent and its MB/s.
+fn gpu_label_key(metric: Metric) -> Option<&'static str> {
+    let key = match metric {
+        Metric::MemoryControllerUsage => "overlay.memory_controller",
+        Metric::EncoderUsage => "overlay.encoder",
+        Metric::DecoderUsage => "overlay.decoder",
+        Metric::BusUsage | Metric::BusThroughput => "overlay.bus",
+        Metric::CoreClock => "overlay.core_clock",
+        Metric::MemoryClock => "overlay.memory_clock",
+        Metric::Power | Metric::PowerLimit => "overlay.power",
+        Metric::Limiters => "overlay.limiters",
+        Metric::FanSpeed | Metric::FanRpm => "overlay.fans",
+        Metric::PcieLink => "overlay.pcie",
+        Metric::PcieReplays => "overlay.pcie_replays",
+        Metric::EccErrors => "overlay.ecc",
+        Metric::Engine3d => "overlay.engine_3d",
+        Metric::EngineCompute => "overlay.engine_compute",
+        Metric::EngineCopy => "overlay.engine_copy",
+        Metric::EngineDecode => "overlay.engine_decode",
+        Metric::EngineEncode => "overlay.engine_encode",
+        Metric::GameEngine3d => "overlay.game_engine_3d",
+        Metric::GameEngineCompute => "overlay.game_engine_compute",
+        Metric::GameEngineCopy => "overlay.game_engine_copy",
+        Metric::GameEngineDecode => "overlay.game_engine_decode",
+        Metric::GameEngineEncode => "overlay.game_engine_encode",
+        Metric::GameSharedMemory => "overlay.shared_memory",
+        _ => return None,
+    };
+    Some(key)
 }
 
 fn number(reading: &Reading) -> Option<f32> {
@@ -517,7 +552,7 @@ fn number(reading: &Reading) -> Option<f32> {
     }
 }
 
-fn slots(reading: &Reading) -> Slots {
+fn slots(reading: &Reading, texts: &Texts) -> Slots {
     match (reading.metric, &reading.value) {
         (Metric::Low1 | Metric::Low01, _) => {
             let fps = number(reading);
@@ -536,9 +571,34 @@ fn slots(reading: &Reading) -> Slots {
             Metric::DisplayLatency | Metric::ClickLatency | Metric::PcLatency | Metric::GpuBusy,
             _,
         ) => Slots::Wide(with_unit(format::one_decimal(number(reading)), " ms")),
-        (Metric::DroppedFrames, _) => Slots::Wide(format::whole(number(reading))),
+        (Metric::DroppedFrames | Metric::PcieReplays | Metric::EccErrors, _) => {
+            Slots::Wide(format::whole(number(reading)))
+        }
+        (Metric::CoreClock | Metric::MemoryClock, _) => {
+            Slots::Wide(with_unit(format::whole(number(reading)), " MHz"))
+        }
+        (Metric::Power, _) => Slots::Wide(with_unit(format::whole(number(reading)), " W")),
+        (Metric::BusThroughput, _) => {
+            Slots::Wide(with_unit(format::whole(number(reading)), " MB/s"))
+        }
+        (Metric::GameSharedMemory, _) => {
+            Slots::Wide(with_unit(format::one_decimal(number(reading)), " GB"))
+        }
+        (Metric::FanSpeed, value) => Slots::Wide(each(value, "%", "")),
+        (Metric::FanRpm, value) => Slots::Wide(each(value, "", " rpm")),
+        (Metric::Limiters, Some(Value::Labels(keys))) => Slots::Wide(
+            keys.iter()
+                .map(|key| texts.get(key))
+                .collect::<Vec<_>>()
+                .join("/"),
+        ),
         (
-            Metric::Executable | Metric::FileVersion | Metric::GraphicsApi | Metric::PresentMode,
+            Metric::Executable
+            | Metric::FileVersion
+            | Metric::GraphicsApi
+            | Metric::PresentMode
+            | Metric::PcieLink
+            | Metric::Limiters,
             value,
         ) => Slots::Wide(match value {
             Some(Value::Text(text)) => text.clone(),
@@ -587,6 +647,20 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
 
 fn color(rgb: Rgb) -> Color {
     Color::Rgb(rgb.0, rgb.1, rgb.2)
+}
+
+/// Each value of a list, such as every fan, whole and side by side.
+fn each(value: &Option<Value>, unit: &str, suffix: &str) -> String {
+    match value {
+        Some(Value::List(values)) if !values.is_empty() => {
+            let parts: Vec<String> = values
+                .iter()
+                .map(|v| format!("{}{unit}", format::whole(Some(*v))))
+                .collect();
+            format!("{}{suffix}", parts.join(" "))
+        }
+        _ => MISSING.to_string(),
+    }
 }
 
 fn with_unit(value: String, unit: &str) -> String {
