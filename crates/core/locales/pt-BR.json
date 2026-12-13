@@ -1,0 +1,10 @@
+{
+  "overlay.fps": "fps",
+  "overlay.low_1": "1% low",
+  "overlay.low_01": "0,1% low",
+  "overlay.cpu": "CPU",
+  "overlay.gpu": "GPU",
+  "overlay.ram": "RAM",
+  "overlay.vram": "VRAM",
+  "overlay.settings_hint": "{key} config"
+}

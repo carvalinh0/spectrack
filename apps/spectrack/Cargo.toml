@@ -5,5 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+spectrack-core = { path = "../../crates/core" }
+spectrack-platform = { path = "../../crates/platform" }
+spectrack-render = { path = "../../crates/render" }
+spectrack-ui = { path = "../../crates/ui" }
+
 [lints]
 workspace = true
