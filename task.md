@@ -24,7 +24,7 @@ Passo 2a feito na branch `feat/step-2a-visual-proof` (sobre a do passo 1), aprov
 | Anti-cheat | Nada é injetado nem lido do processo do jogo, então o comportamento é o mesmo com ou sem anti-cheat |
 | Interface | Janela gráfica própria: ratatui monta a grade de caracteres, nosso backend desenha com fonte pixelada |
 | Fonte | Padrão: Terminus Bold embutida. Opções na aba Geral: Terminus normal embutida ou uma fonte monoespaçada instalada no Windows (rasterizada no app com `fontdue`, sai suavizada). Decisão de 2026-12-13 |
-| Sensores | Driver PawnIO obrigatório; app roda como administrador |
+| Sensores | Driver PawnIO obrigatório; app roda como administrador. Cada métrica que precisa de administrador ou do PawnIO é marcada nas configurações (ver "Catálogo de métricas") |
 | Padrão na tela | FPS, tempo de quadro com gráfico, 1% e 0,1% low, uso e temperatura de CPU e GPU, RAM, VRAM |
 | Detecção | Automática (3D em tela cheia, Steam/Epic) + lista; dá para marcar "não é jogo" |
 | Atalhos | F10 configurações, F9 ocultar; ambos configuráveis |
@@ -66,7 +66,95 @@ Nada roda dentro do jogo: sem injeção de DLL, sem hook, sem leitura do process
 - Cada fonte implementa a mesma interface em `crates/platform`; o app escolhe pelo hardware detectado, inclusive mais de uma GPU (a aba Estatísticas permite escolher qual mostrar).
 - Sensor que não existe ou CPU não reconhecida aparece como "—", nunca como valor inventado nem erro fatal. A aba Info diz o que não foi lido, e "copiar tudo" serve como diagnóstico.
 - Só o 9800X3D e a RTX 4070 SUPER podem ser testados aqui. Os demais saem marcados no README como **não testados em hardware real**, com testes unitários da conversão dos valores brutos.
-- Fora da v1: CPUs ARM, ventoinhas e sensores de placa-mãe.
+- Fora da v1: CPUs ARM. Ventoinhas e sensores de placa-mãe entraram em 2026-12-13, a seu pedido (ver catálogo).
+
+## Catálogo de métricas (pedido de 2026-12-13)
+Tudo o que foi pedido, com a fonte, o acesso e se dá para obter. Métricas "do jogo" vêm das listas do sistema (contadores do Windows, lista de processos, ETW), nunca abrindo o processo do jogo; por isso `GetProcessMemoryInfo` e afins ficam de fora.
+
+**Acesso:** **U** usuário comum; **A** administrador (sessão ETW; para o provedor DxgKrnl também serve o grupo "Performance Log Users"); **P** administrador e driver PawnIO.
+**Situação:** ✓ possível com API documentada; ~ parcial (motivo ao lado); ? a confirmar no passo 4, no hardware ou porque depende de chamada não documentada; ✗ não dá (motivo ao lado).
+
+Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas da GPU são da NVIDIA (NVML); ADLX (AMD) e IGCL (Intel) seguem a mesma lista, sem teste em hardware real.
+
+**GPU**
+| Métrica | Fonte | Acesso | Situação |
+|---|---|---|---|
+| Temperatura | NVML | U | ✓ |
+| Hotspot | NVAPI, chamada não documentada | U | ? O NVML não expõe; a NVIDIA tirou o hotspot dos drivers da série RTX 50 |
+| Uso da GPU | NVML | U | ✓ |
+| Uso do frame buffer (FB) | NVML, utilização da memória | U | ✓ |
+| Uso de vídeo (VID) | NVML, codificador e decodificador | U | ✓ (separados) |
+| Uso do barramento (BUS) | NVML, vazão PCIe | U | ✓ (MB/s; a % é a vazão sobre o máximo do link) |
+| Clock do núcleo e da memória | NVML | U | ✓ |
+| VRAM em uso | NVML | U | ✓ |
+| VRAM do jogo | contadores "GPU Process Memory" do Windows | U | ✓ (o NVML não dá VRAM por processo no Windows) |
+| Consumo (W) e % do limite | NVML | U | ✓ |
+| Tensão | NVAPI, chamada não documentada | U | ? |
+| Ventoinhas: % e RPM, cada uma | NVML | U | % ✓; RPM ? (função recente do NVML) |
+| Limitadores | NVML, motivos de redução de clock | U | ~ energia, temperatura e ociosidade ✓; tensão e "OV max" só por NVAPI não documentada ? |
+| Uso por engine (3D, Compute, Copy, Decode, Encode), total e do jogo | contadores "GPU Engine" do Windows, D3DKMT | U | ✓ |
+| Orçamento de VRAM e vazamento para a RAM | contadores "GPU Process Memory" (dedicada e compartilhada do jogo) | U | ~ o vazamento (memória compartilhada do jogo) ✓; o orçamento que o Windows deu ao jogo ✗: `QueryVideoMemoryInfo` só informa o do processo que chama |
+| Temperatura da VRAM (junction) e do VRM | NVAPI, chamada não documentada | U | ? (o NVML só expõe em placas de datacenter) |
+| Consumo por conector e pelo slot | NVAPI, chamada não documentada (fora do SDK público) | U | ? |
+| Link PCIe atual e máximo, replays | NVML | U | ✓ |
+| Erros ECC | NVML | U | ✗ na RTX 4070 SUPER e GeForce em geral (não reportam ECC); ✓ só em placas com ECC |
+
+**CPU**
+| Métrica | Fonte | Acesso | Situação |
+|---|---|---|---|
+| Temperatura do pacote (Tctl/Tdie) | PawnIO, módulos AMD e Intel | P | ✓ (suporte do 9800X3D a confirmar) |
+| Temperatura por núcleo | Intel: MSR de cada núcleo. AMD: o oficial é por CCD; por núcleo só pela tabela do SMU, não documentada | P | Intel ✓; AMD por CCD ✓, por núcleo ? |
+| Temperaturas de SoC e controlador de memória | AMD: tabela do SMU; Intel: sensores DTS | P | AMD ?; Intel ✓ |
+| Uso total e por thread | Windows | U | ✓ |
+| Clock por núcleo | estimativa pelo contador "% Processor Performance" (U); clock efetivo por APERF/MPERF (P) | U / P | ✓ |
+| Consumo (W) | RAPL (MSR), AMD e Intel | P | ✓ |
+| PPT, TDC e EDC | AMD: tabela do SMU, não documentada e muda com a BIOS. O Ryzen Master SDK fica de fora: precisa do driver da AMD, e a regra é só o PawnIO | P | ? |
+| Tensão real (SVI3) | AMD: tabela do SMU | P | ? |
+| FCLK e UCLK | AMD: tabela do SMU; Intel: MSR de uncore | P | AMD ?; Intel ✓ |
+| IPC, cache miss, branch miss | contadores de desempenho (PMU) por ETW | A | ? custoso, e disputa os contadores com outras ferramentas |
+| Núcleos estacionados, P/E-cores, CCD com 3D V-Cache | `GetSystemCpuSetInformation`, `GetLogicalProcessorInformationEx` (o CCD com V-Cache é o de L3 maior) | U | ✓ |
+
+**Memória, disco, rede e kernel**
+| Métrica | Fonte | Acesso | Situação |
+|---|---|---|---|
+| RAM em uso | Windows | U | ✓ |
+| RAM do jogo (privada) | lista de processos do sistema (`NtQuerySystemInformation`) | U | ✓ |
+| Commit charge e arquivo de paginação | `GetPerformanceInfo` | U | ✓ |
+| Temperatura por pente | SPD hub por SMBus (PawnIO), só leitura | P | ~ DDR5 ✓ (a confirmar nos seus pentes); DDR4 só pentes com sensor |
+| Tensão por pente | PMIC do DDR5 por SMBus | P | ? |
+| Largura de banda real da RAM | contadores do Data Fabric (AMD, não documentados) e de uncore (Intel) | P | ? |
+| Hard page faults do jogo | ETW de kernel | A | ✓ |
+| Leitura e escrita em disco do jogo, latência da fila | ETW de kernel | A | ✓ (se dá para separar o DirectStorage: ?) |
+| Latência de DPC e ISR por driver | ETW de kernel | A | ✓ |
+| Tráfego de rede do jogo (envio e recepção) | ETW de kernel | A | ✓ |
+| Ping, jitter e perda do jogo | `GetPerTcpConnectionEStats` | A | ~ só conexões TCP. A maioria dos jogos online usa UDP, e o ping por UDP não dá para medir sem capturar pacotes: ✗ |
+| Temperatura de SSD e HD (SMART, NVMe) | `IOCTL_STORAGE_QUERY_PROPERTY` | A | ✓ |
+| Placa-mãe: VRM, chipset, bomba, ventoinhas do gabinete, sensores externos | chips Super I/O (Nuvoton, ITE) pelo PawnIO | P | ✓ leitura; o nome de cada sensor depende da placa: ? |
+| Bateria de mouse e headset sem fio | Bluetooth LE, serviço de bateria padrão (WinRT) | U | ~ só Bluetooth LE padrão; receptores próprios (Logitech, Razer etc.) usam protocolo de cada fabricante: ✗ |
+| Contadores do Windows à escolha (como o PerfCounter) | PDH | U | ✓ |
+| Ponte com HWiNFO e AIDA64 | memória compartilhada deles | U | ✓ opcional, só com eles abertos e com essa opção ligada neles |
+
+**Quadros e latência**
+| Métrica | Fonte | Acesso | Situação |
+|---|---|---|---|
+| FPS e tempo de quadro (gráfico) | ETW | A | ✓ |
+| FPS médio, mínimo e máximo da sessão | ETW + `core` | A | ✓ (a sessão começa e termina por atalho) |
+| 1% e 0,1% low | ETW + `core` | A | ✓ Hoje é percentil (decisão de 2026-12-13); o Afterburner usa a média dos piores quadros; dá para oferecer as duas |
+| API gráfica (D3D11, D3D12, Vulkan, OpenGL) | ETW de carregamento de DLLs pelo jogo | A | ~ dedução: um jogo pode carregar mais de uma |
+| GPU Busy | ETW, como o PresentMon 2 | A | ✓ |
+| Latência até a tela | ETW | A | ✓ |
+| Latência do clique até a tela | ETW, marcadores PC Latency do NVIDIA Reflex | A | ~ só em jogos com Reflex; nos demais "—" |
+| Modo de apresentação (Independent Flip, Composed) | ETW | A | ✓ |
+| Quadros descartados | ETW | A | ✓ |
+| FPS real e gerado | ETW | A | ? depende de o frame generation do jogo emitir marcadores (o PresentMon reconhece alguns) |
+
+## Exibição configurável (pedido de 2026-12-13)
+Como no Afterburner, com o visual de `infos.png`:
+- **Nomes:** cada componente (cada GPU, CPU, pente, disco, ventoinha) tem o nome detectado, como "GeForce RTX 4070 SUPER" ou "Ryzen 7 9800X3D". Por componente, a pessoa escolhe mostrar o nome, um rótulo curto editável ("GPU1") ou nada. Vários do mesmo tipo aparecem separados.
+- **Blocos:** a sobreposição é uma lista de blocos, um por componente, mais o de quadros. As métricas de um bloco ficam juntas, uma embaixo da outra (uso e consumo da CPU nunca separados por métrica de outro componente). A ordem dos blocos e a das métricas dentro de cada bloco são configuráveis.
+- **Por métrica:** ligada ou desligada; formato texto, barra, gráfico ou texto e gráfico ao mesmo tempo; cor do texto e do gráfico; tamanho normal ou grande; rótulo editável; mínimo e máximo do gráfico. A largura e a altura da sobreposição se ajustam ao que está ligado.
+- **Por núcleo e por thread:** em grade compacta, várias por linha, para 16 threads não virarem 16 linhas. A forma é aprovada por você lado a lado com `infos.png`.
+- **Privilégio:** na aba Estatísticas, cada métrica com acesso A ou P leva uma marca, e a descrição diz o motivo: "requer executar como administrador", "requer administrador e o driver PawnIO". As de chamada não documentada dizem também "pode parar de funcionar após atualização do driver". As novas começam desligadas; o padrão na tela continua o mesmo.
 
 ## Desenho fiel às imagens
 O ratatui não desenha nada: ele só preenche uma grade de células (caractere e cores). Quem transforma a grade em pixels é o nosso backend (`render`), sempre no app. Só a grade não reproduz `infos.png`, por isso o desenho tem duas camadas:
@@ -77,7 +165,7 @@ O app desenha a imagem e a janela por cima a mostra.
 
 ## Telas
 - **Geral:** idioma, tema (lista, arquivo ou link), fonte, atalhos, iniciar com o Windows, opacidade, escala, intervalo de atualização.
-- **Estatísticas:** ligar/desligar cada métrica, ordem, formato (texto, barra, gráfico, porcentagem), posição.
+- **Estatísticas:** ligar/desligar cada métrica, ordem, formato (texto, barra, gráfico, porcentagem), posição; detalhes em "Exibição configurável".
 - **Info:** sistema, programa e jogo atual, com copiar linha e copiar tudo.
 - **Jogo:** só aparece com jogo detectado; perfil.
 
@@ -90,7 +178,14 @@ Todos entram na mesma versão.
 1. **Ambiente.** Instalar Rust e MSVC Build Tools no Windows (não encontrei `cargo` lá). Editar no WSL, compilar com `cargo.exe` e `CARGO_TARGET_DIR` em disco Windows. Workspace e CI.
 2. **Duas provas, antes do resto.** (a) Visual: reproduzir `infos.png` com dados fixos numa janela nossa; você compara lado a lado e aprova. (b) Injeção: cancelada em 2026-12-13 (sem injeção de DLL).
 3. **core + ui + render**, com testes, e a janela transparente por cima.
-4. **Sensores e FPS:** primeiro o seu hardware (Windows, NVML, PawnIO AMD) e ETW; depois CPU Intel, ADLX e IGCL.
+3b. **Exibição configurável**, com dados fixos: blocos por componente, nomes, formato, cor e tamanho por métrica, grade por núcleo e marcas de privilégio. Vem antes dos sensores para as métricas novas já entrarem no formato final.
+4. **Sensores e FPS**, em partes, primeiro o seu hardware (ver "Catálogo de métricas"):
+   - 4a. Quadros e latência por ETW.
+   - 4b. GPU NVIDIA (NVML) e contadores de GPU do Windows.
+   - 4c. CPU e memória: Windows e PawnIO AMD.
+   - 4d. Kernel, disco, rede, SMART, placa-mãe (Super I/O), pentes (SMBus), bateria, contadores à escolha, ponte HWiNFO e AIDA64.
+   - 4e. Chamadas não documentadas (NVAPI da NVIDIA, tabela do SMU da AMD), só com a sua aprovação.
+   - 4f. CPU Intel, ADLX e IGCL, não testados em hardware real.
 5. **Comportamento:** bandeja, atalhos, detecção, lista de jogos, perfis.
 6. **Cancelado** (era a integração da injeção). A numeração dos demais passos fica como está.
 7. **Temas por JSON, idiomas, escolha de fonte (Terminus normal e fontes monoespaçadas do sistema), aba Info.**
@@ -104,3 +199,6 @@ Todos entram na mesma versão.
 ## Riscos
 - Tela cheia exclusiva (comum em jogos antigos) cobre a janela por cima, e o jogo pode minimizar quando o menu (F10) pega o foco; nesses jogos, usar janela sem borda.
 - Suporte do PawnIO ao 9800X3D precisa ser confirmado no passo 4.
+- Chamadas não documentadas (NVAPI, tabela do SMU) podem quebrar com um driver ou uma BIOS nova, e a NVIDIA já tirou sensores de séries novas.
+- SMBus: escrever no endereço errado pode corromper o SPD dos pentes; o Spectrack só lê, e só endereços conhecidos.
+- Cada provedor ETW de kernel ligado custa CPU; medir o custo do próprio Spectrack no passo 4.
