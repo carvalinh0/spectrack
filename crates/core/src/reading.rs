@@ -1,0 +1,138 @@
+//! One reading of every metric, as the sensors deliver it. A metric the
+//! machine cannot provide says why, so the menu can disable it instead of
+//! showing an empty row.
+
+/// What a component is; `index` tells apart several of the same kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Frames,
+    Cpu,
+    Gpu,
+    Memory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Component {
+    pub kind: Kind,
+    pub index: u8,
+}
+
+impl Component {
+    pub const fn first(kind: Kind) -> Self {
+        Self { kind, index: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Metric {
+    Fps,
+    /// Frames shown per second with frame generation, generated ones
+    /// included. Shown apart because generated frames do not make the game
+    /// respond faster.
+    FrameGeneration,
+    FrameTime,
+    Low1,
+    Low01,
+    Usage,
+    Temperature,
+    /// Used and total memory; for a GPU, `part` is the game's share.
+    Memory,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Number(f32),
+    Ratio {
+        used: f32,
+        total: f32,
+        part: Option<f32>,
+    },
+}
+
+/// Whether a metric can be read here, and if not, what is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Yes,
+    /// The hardware or its driver does not offer it.
+    Unsupported,
+    NeedsAdmin,
+    /// Needs administrator rights and the PawnIO driver.
+    NeedsPawnIo,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    pub component: Component,
+    pub metric: Metric,
+    pub support: Support,
+    /// `None` when a supported sensor failed this time: shown as `—`.
+    pub value: Option<Value>,
+    /// Recent values, oldest first, for graphs.
+    pub history: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    /// Detected names, such as "GeForce RTX 4070 SUPER".
+    pub names: Vec<(Component, String)>,
+    pub readings: Vec<Reading>,
+}
+
+impl Snapshot {
+    /// A metric with no reading is unsupported: the platform did not find it.
+    pub fn reading(&self, component: Component, metric: Metric) -> Option<&Reading> {
+        self.readings
+            .iter()
+            .find(|r| r.component == component && r.metric == metric)
+    }
+
+    pub fn support(&self, component: Component, metric: Metric) -> Support {
+        self.reading(component, metric)
+            .map_or(Support::Unsupported, |r| r.support)
+    }
+
+    pub fn name(&self, component: Component) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(c, _)| *c == component)
+            .map(|(_, name)| name.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GPU: Component = Component::first(Kind::Gpu);
+
+    fn reading(metric: Metric, support: Support) -> Reading {
+        Reading {
+            component: GPU,
+            metric,
+            support,
+            value: None,
+            history: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_metric_without_reading_is_unsupported() {
+        let snapshot = Snapshot {
+            names: vec![(GPU, "GeForce RTX 4070 SUPER".into())],
+            readings: vec![
+                reading(Metric::Usage, Support::Yes),
+                reading(Metric::Temperature, Support::NeedsAdmin),
+            ],
+        };
+        assert_eq!(snapshot.support(GPU, Metric::Usage), Support::Yes);
+        assert_eq!(
+            snapshot.support(GPU, Metric::Temperature),
+            Support::NeedsAdmin
+        );
+        assert_eq!(snapshot.support(GPU, Metric::Memory), Support::Unsupported);
+        let cpu = Component::first(Kind::Cpu);
+        assert_eq!(snapshot.support(cpu, Metric::Usage), Support::Unsupported);
+        assert_eq!(snapshot.name(GPU), Some("GeForce RTX 4070 SUPER"));
+        assert_eq!(snapshot.name(cpu), None);
+    }
+}

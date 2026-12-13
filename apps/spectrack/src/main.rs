@@ -7,8 +7,8 @@
 
 use spectrack_core::frames::FrameWindow;
 use spectrack_core::i18n::{Language, Texts};
+use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
-use spectrack_core::stats::Stats;
 use spectrack_core::theme::Theme;
 use spectrack_platform::{App, Event, Frame, Image, Key};
 use spectrack_render::Fonts;
@@ -33,7 +33,7 @@ fn main() -> std::io::Result<()> {
         menu: None,
         theme: Theme::default(),
         fonts: Fonts::embedded(),
-        stats: sample_stats(),
+        snapshot: sample_snapshot(),
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
     spectrack_platform::run(&mut app, MENU_KEY)
@@ -45,7 +45,7 @@ struct Spectrack {
     menu: Option<Menu>,
     theme: Theme,
     fonts: Fonts,
-    stats: Stats,
+    snapshot: Snapshot,
     /// Used while the language setting is automatic.
     system_language: Language,
 }
@@ -55,8 +55,8 @@ impl App for Spectrack {
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
-            &self.stats,
-            &settings.sections,
+            &self.snapshot,
+            &settings.layout,
             theme,
             &texts,
             MENU_KEY_NAME,
@@ -126,7 +126,7 @@ fn input_of(key: Key) -> Input {
 
 /// Plausible numbers for a 60 fps game: fixed sensors, and frame times with a
 /// hitch every 37 frames so the graph shows spikes as in `infos.png`.
-fn sample_stats() -> Stats {
+fn sample_snapshot() -> Snapshot {
     let mut frames = FrameWindow::default();
     for i in 0..SAMPLE_FRAMES {
         frames.push(if i % 37 == 36 {
@@ -136,21 +136,48 @@ fn sample_stats() -> Stats {
         });
     }
     let summary = frames.summary();
-    Stats {
-        fps: summary.fps,
-        frame_generation_fps: summary.fps.map(|fps| fps * 2.0),
-        frame_time_ms: summary.frame_time_ms,
-        low_1_fps: summary.low_1_fps,
-        low_01_fps: summary.low_01_fps,
-        cpu_usage_pct: Some(37.0),
-        cpu_temp_c: Some(62.0),
-        gpu_usage_pct: Some(98.0),
-        gpu_temp_c: Some(71.0),
-        ram_used_gb: Some(14.2),
-        ram_total_gb: Some(31.9),
-        vram_game_gb: Some(6.8),
-        vram_used_gb: Some(8.1),
-        vram_total_gb: Some(12.0),
-        frame_times_ms: frames.latest(GRAPH_FRAMES),
+    let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
+        component: Component::first(kind),
+        metric,
+        support: Support::Yes,
+        value,
+        history: Vec::new(),
+    };
+    let number = |kind: Kind, metric: Metric, value: Option<f32>| {
+        reading(kind, metric, value.map(Value::Number))
+    };
+    let memory = |kind: Kind, used: f32, total: f32, part: Option<f32>| {
+        reading(
+            kind,
+            Metric::Memory,
+            Some(Value::Ratio { used, total, part }),
+        )
+    };
+    let frame_time = Reading {
+        history: frames.latest(GRAPH_FRAMES),
+        ..number(Kind::Frames, Metric::FrameTime, summary.frame_time_ms)
+    };
+    Snapshot {
+        names: vec![
+            (Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into()),
+            (Component::first(Kind::Gpu), "GeForce RTX 4070 SUPER".into()),
+        ],
+        readings: vec![
+            number(Kind::Frames, Metric::Fps, summary.fps),
+            number(
+                Kind::Frames,
+                Metric::FrameGeneration,
+                summary.fps.map(|fps| fps * 2.0),
+            ),
+            frame_time,
+            number(Kind::Frames, Metric::Low1, summary.low_1_fps),
+            number(Kind::Frames, Metric::Low01, summary.low_01_fps),
+            number(Kind::Cpu, Metric::Usage, Some(37.0)),
+            number(Kind::Cpu, Metric::Temperature, Some(62.0)),
+            number(Kind::Gpu, Metric::Usage, Some(98.0)),
+            number(Kind::Gpu, Metric::Temperature, Some(71.0)),
+            memory(Kind::Gpu, 8.1, 12.0, Some(6.8)),
+            memory(Kind::Memory, 14.2, 31.9, None),
+        ],
     }
 }
