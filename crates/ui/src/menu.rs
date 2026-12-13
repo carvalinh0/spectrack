@@ -23,8 +23,9 @@ use std::ops::Range;
 /// Fits the Portuguese footer, the longest line, with a margin.
 const WIDTH: u16 = 74;
 const ROWS_TOP: u16 = 2;
-/// Rows of the longest list, the Statistics tab of `Layout::default`: four
-/// block headers and twelve metrics. The menu keeps this size everywhere.
+/// Rows shown at once: the Statistics tab of `Layout::default` (four block
+/// headers and twelve metrics) fits whole; longer lists scroll. The menu
+/// keeps this size everywhere.
 const MAX_ROWS: u16 = 16;
 const DESCRIPTION_Y: u16 = ROWS_TOP + MAX_ROWS + 1;
 const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
@@ -250,8 +251,9 @@ impl Menu {
         texts: &Texts,
     ) {
         let layout = &settings.layout;
-        for (index, row) in rows.iter().enumerate() {
-            let y = ROWS_TOP + index as u16;
+        let top = self.top();
+        for (index, row) in rows.iter().enumerate().skip(top).take(MAX_ROWS.into()) {
+            let y = ROWS_TOP + (index - top) as u16;
             let selected = index == self.position();
             if selected {
                 buffer.set_style(
@@ -286,6 +288,12 @@ impl Menu {
 
     fn position(&self) -> usize {
         self.page.map_or(self.row, |page| page.row)
+    }
+
+    /// The first row shown: a list longer than `MAX_ROWS` scrolls just far
+    /// enough to keep the selection on screen.
+    fn top(&self) -> usize {
+        self.position().saturating_sub(MAX_ROWS as usize - 1)
     }
 
     fn cursor(&mut self) -> &mut usize {
@@ -379,7 +387,10 @@ impl Menu {
             }
             return;
         }
-        let index = row.checked_sub(ROWS_TOP).map(usize::from);
+        let index = row
+            .checked_sub(ROWS_TOP)
+            .filter(|shown| *shown < MAX_ROWS)
+            .map(|shown| self.top() + usize::from(shown));
         match index.filter(|i| *i < self.rows(&settings.layout).len()) {
             Some(index) if index == self.position() => self.activate(settings, snapshot),
             Some(index) => *self.cursor() = index,
@@ -393,10 +404,10 @@ impl Menu {
             None => texts
                 .get(&format!("{}.subtitle", TABS[self.tab].key()))
                 .to_string(),
-            Some(Target::Block(block)) => texts.get(&block_key(layout, block)).to_string(),
+            Some(Target::Block(block)) => block_label(layout, block, texts),
             Some(Target::Item(block, item)) => format!(
                 "{} / {}",
-                texts.get(&block_key(layout, block)),
+                block_label(layout, block, texts),
                 texts.get(&item_key(layout, block, item))
             ),
         }
@@ -499,7 +510,7 @@ fn tab_spans(texts: &Texts) -> Vec<Range<u16>> {
 /// Metrics are indented under their block's header.
 fn label(row: Row, layout: &Layout, texts: &Texts) -> String {
     let key = match row {
-        Row::Open(Target::Block(block)) => block_key(layout, block),
+        Row::Open(Target::Block(block)) => return block_label(layout, block, texts),
         Row::Open(Target::Item(block, item)) => {
             return format!("  {}", texts.get(&item_key(layout, block, item)));
         }
@@ -527,6 +538,21 @@ fn setting_key(setting: Setting) -> &'static str {
 
 fn block_key(layout: &Layout, block: usize) -> String {
     format!("block.{}", kind_key(layout.blocks[block].component.kind))
+}
+
+/// Numbered from 1 when the layout has several blocks of the kind, as the
+/// overlay's short titles are.
+fn block_label(layout: &Layout, block: usize, texts: &Texts) -> String {
+    let component = layout.blocks[block].component;
+    let name = texts.get(&block_key(layout, block)).to_string();
+    let several = layout
+        .blocks
+        .iter()
+        .any(|b| b.component.kind == component.kind && b.component != component);
+    match several {
+        true => format!("{name}{}", u16::from(component.index) + 1),
+        false => name,
+    }
 }
 
 /// An item's label names its component too, since a metric such as usage
@@ -713,7 +739,7 @@ fn put(buffer: &mut Buffer, x: u16, y: u16, text: &str, rgb: Rgb) {
 mod tests {
     use super::*;
     use spectrack_core::i18n::Language;
-    use spectrack_core::reading::Reading;
+    use spectrack_core::reading::{Component, Reading};
 
     fn texts() -> Texts {
         Texts::load(Language::En)
@@ -916,6 +942,36 @@ mod tests {
         assert!(row(&screen, 1).ends_with("1/16"));
         assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
         assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
+    }
+
+    #[test]
+    fn a_longer_list_scrolls_to_keep_the_selection_shown() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let second = Component {
+            kind: Kind::Gpu,
+            index: 1,
+        };
+        settings.layout.add_detected(&[second]);
+        let count = Tab::Stats.rows(&settings.layout).len();
+        assert_eq!(count, 20);
+        press(&mut menu, &mut settings, &[Input::Right]);
+        press(&mut menu, &mut settings, &vec![Input::Down; count]);
+        let screen = screen_of(&menu, &settings, &readable());
+        let shown = labels(&screen, MAX_ROWS);
+        assert_eq!(shown[0], "  1% low");
+        assert_eq!(shown[6], "GPU1");
+        assert_eq!(shown[10], "GPU2");
+        assert_eq!(shown[15], "  RAM in use");
+        assert!(row(&screen, 1).ends_with("20/20"));
+        let bottom = ROWS_TOP + MAX_ROWS - 1;
+        let selection = color(Theme::default().selection);
+        assert_eq!(screen.buffer[(0, bottom)].bg, selection);
+        let click = Input::Click {
+            column: 5,
+            row: ROWS_TOP,
+        };
+        press(&mut menu, &mut settings, &[click]);
+        assert_eq!(menu.row, count - MAX_ROWS as usize);
     }
 
     #[test]
