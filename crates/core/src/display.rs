@@ -14,10 +14,13 @@ pub enum Graph {
     UsageLine,
     /// The row filled to the value behind its text, as a bar.
     UsageFill,
-    /// Recent values as vertical bars under the row.
+    /// Vertical bars under the row: recent values, or one per thread for
+    /// per-thread usage.
     Bars,
     /// Recent values as a line under the row.
     Line,
+    /// One horizontal bar per thread, stacked.
+    StackedBars,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,7 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
             Graph::Line,
         ],
         Metric::FrameTime | Metric::Temperature => &[Graph::None, Graph::Bars, Graph::Line],
+        Metric::ThreadUsage => &[Graph::None, Graph::Bars, Graph::StackedBars],
         Metric::Fps | Metric::FrameGeneration | Metric::Low1 | Metric::Low01 => &[Graph::None],
     }
 }
@@ -113,12 +117,12 @@ pub fn sizes(metric: Metric) -> &'static [Size] {
     }
 }
 
-/// FPS, frame generation and frame time share the header line, which has no
-/// label column.
+/// FPS, frame generation and frame time share the header line, and the
+/// per-thread grid spans the row, so none has a label column.
 pub fn takes_label(metric: Metric) -> bool {
     !matches!(
         metric,
-        Metric::Fps | Metric::FrameGeneration | Metric::FrameTime
+        Metric::Fps | Metric::FrameGeneration | Metric::FrameTime | Metric::ThreadUsage
     )
 }
 
@@ -143,6 +147,10 @@ impl Default for Layout {
         let usage = || Item::new(Metric::Usage, Graph::UsageLine);
         let temperature = || Item::new(Metric::Temperature, Graph::None);
         let memory = || Item::new(Metric::Memory, Graph::UsageLine);
+        let threads = Item {
+            shown: false,
+            ..Item::new(Metric::ThreadUsage, Graph::Bars)
+        };
         Self {
             blocks: vec![
                 block(
@@ -155,7 +163,7 @@ impl Default for Layout {
                         Item::new(Metric::Low01, Graph::None),
                     ],
                 ),
-                block(Kind::Cpu, vec![usage(), temperature()]),
+                block(Kind::Cpu, vec![usage(), temperature(), threads]),
                 block(Kind::Gpu, vec![usage(), temperature(), memory()]),
                 block(Kind::Memory, vec![memory()]),
             ],
@@ -177,11 +185,19 @@ mod tests {
             .collect();
         let kinds: Vec<Kind> = layout.blocks.iter().map(|b| b.component.kind).collect();
         assert_eq!(kinds, [Kind::Frames, Kind::Cpu, Kind::Gpu, Kind::Memory]);
-        assert_eq!(shown.len(), 11);
+        assert_eq!(shown.len(), 12);
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
-        assert!(layout.blocks.iter().flat_map(|b| &b.items).all(|i| i.shown));
+        // Metrics newer than `infos.png` start hidden, so the default stays.
+        let hidden: Vec<Metric> = layout
+            .blocks
+            .iter()
+            .flat_map(|b| &b.items)
+            .filter(|i| !i.shown)
+            .map(|i| i.metric)
+            .collect();
+        assert_eq!(hidden, [Metric::ThreadUsage]);
     }
 
     #[test]
@@ -196,6 +212,10 @@ mod tests {
             [Graph::None, Graph::Bars, Graph::Line]
         );
         assert_eq!(graphs(Metric::Low1), [Graph::None]);
+        assert_eq!(
+            graphs(Metric::ThreadUsage),
+            [Graph::None, Graph::Bars, Graph::StackedBars]
+        );
         assert_eq!(sizes(Metric::Usage), [Size::Normal]);
         assert!(!takes_label(Metric::Fps) && takes_label(Metric::Low1));
     }

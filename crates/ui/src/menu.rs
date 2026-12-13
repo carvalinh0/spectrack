@@ -24,8 +24,8 @@ use std::ops::Range;
 const WIDTH: u16 = 74;
 const ROWS_TOP: u16 = 2;
 /// Rows of the longest list, the Statistics tab of `Layout::default`: four
-/// block headers and eleven metrics. The menu keeps this size everywhere.
-const MAX_ROWS: u16 = 15;
+/// block headers and twelve metrics. The menu keeps this size everywhere.
+const MAX_ROWS: u16 = 16;
 const DESCRIPTION_Y: u16 = ROWS_TOP + MAX_ROWS + 1;
 const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
 const HEIGHT: u16 = FOOTER_Y + 1;
@@ -558,6 +558,7 @@ fn metric_key(metric: Metric) -> &'static str {
         Metric::Usage => "usage",
         Metric::Temperature => "temperature",
         Metric::Memory => "memory",
+        Metric::ThreadUsage => "thread_usage",
     }
 }
 
@@ -671,6 +672,7 @@ fn graph_key(graph: Graph) -> String {
         Graph::UsageFill => "usage_fill",
         Graph::Bars => "bars",
         Graph::Line => "line",
+        Graph::StackedBars => "stacked_bars",
     };
     format!("graph.{name}")
 }
@@ -902,6 +904,7 @@ mod tests {
                 "CPU",
                 "  CPU usage",
                 "  CPU temperature",
+                "  CPU usage per thread",
                 "GPU",
                 "  GPU usage",
                 "  GPU temperature",
@@ -910,7 +913,7 @@ mod tests {
                 "  RAM in use",
             ]
         );
-        assert!(row(&screen, 1).ends_with("1/15"));
+        assert!(row(&screen, 1).ends_with("1/16"));
         assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
         assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
     }
@@ -927,7 +930,10 @@ mod tests {
             .iter()
             .map(|i| i.metric)
             .collect();
-        assert_eq!(cpu, [Metric::Temperature, Metric::Usage]);
+        assert_eq!(
+            cpu,
+            [Metric::Temperature, Metric::Usage, Metric::ThreadUsage]
+        );
         assert_eq!(menu.row, CPU_USAGE_ROW + 1);
 
         press(
@@ -1052,14 +1058,14 @@ mod tests {
     fn a_typed_block_title_is_chosen() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let mut inputs = vec![Input::Right];
-        inputs.extend([Input::Down; 9]);
+        inputs.extend([Input::Down; 10]);
         inputs.extend([Input::Enter, Input::Down, Input::Enter]);
         inputs.extend(typed("GPU1"));
         inputs.extend([Input::Enter, Input::Escape]);
         press(&mut menu, &mut settings, &inputs);
         assert_eq!(settings.layout.blocks[2].title, Title::Custom);
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 9).ends_with("GPU1"));
+        assert!(row(&screen, ROWS_TOP + 10).ends_with("GPU1"));
     }
 
     #[test]
@@ -1084,7 +1090,7 @@ mod tests {
         assert!(cpu_temperature.ends_with("needs administrator and the PawnIO driver"));
         let value_color = screen.buffer[(VALUE_X, ROWS_TOP + CPU_USAGE_ROW as u16 + 1)].fg;
         assert_eq!(value_color, color(Theme::default().text));
-        assert!(row(&screen, ROWS_TOP + 11).ends_with("not supported"));
+        assert!(row(&screen, ROWS_TOP + 12).ends_with("not supported"));
         assert!(row(&screen, DESCRIPTION_Y).contains("PawnIO"));
     }
 

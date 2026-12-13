@@ -280,13 +280,16 @@ mod tests {
         let mut settings = Settings::default();
         let gpu_temperature = Setting::Shown { block: 2, item: 1 };
         settings.cycle(gpu_temperature);
-        let hidden: Vec<bool> = settings
+        let default = Settings::default();
+        let changed = settings
             .layout
             .blocks
             .iter()
-            .flat_map(|b| b.items.iter().map(|i| !i.shown))
-            .collect();
-        assert_eq!(hidden.iter().filter(|h| **h).count(), 1);
+            .zip(&default.layout.blocks)
+            .flat_map(|(now, before)| now.items.iter().zip(&before.items))
+            .filter(|(now, before)| now.shown != before.shown)
+            .count();
+        assert_eq!(changed, 1);
         assert!(!settings.layout.blocks[2].items[1].shown);
         settings.cycle(gpu_temperature);
         assert_eq!(settings.layout, Settings::default().layout);
@@ -346,9 +349,10 @@ mod tests {
             s.layout.blocks[2].items.iter().map(|i| i.metric).collect()
         };
         assert_eq!(settings.move_item(2, 1, true), 0);
-        assert_eq!(metrics(&settings), [Metric::Temperature, Metric::Usage]);
+        let moved = [Metric::Temperature, Metric::Usage, Metric::ThreadUsage];
+        assert_eq!(metrics(&settings), moved);
         assert_eq!(settings.move_item(2, 0, true), 0);
-        assert_eq!(metrics(&settings), [Metric::Temperature, Metric::Usage]);
+        assert_eq!(metrics(&settings), moved);
     }
 
     #[test]

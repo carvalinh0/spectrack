@@ -88,6 +88,11 @@ pub enum GraphStyle {
     Bars,
     /// A line joining the values.
     Line,
+    /// One vertical bar per value, spread across the width, such as the
+    /// usage of each CPU thread.
+    Columns,
+    /// One horizontal bar per value, stacked down the height.
+    Rows,
 }
 
 /// Drawing that the cell grid cannot express. Areas are in cells of the
@@ -291,6 +296,8 @@ fn draw_primitive(canvas: &mut Canvas, fonts: &Fonts, primitive: &Primitive, ori
             match style {
                 GraphStyle::Bars => draw_graph(canvas, pixels, heights, color),
                 GraphStyle::Line => draw_line_graph(canvas, pixels, heights, color),
+                GraphStyle::Columns => draw_spread(canvas, pixels, heights, color, true),
+                GraphStyle::Rows => draw_spread(canvas, pixels, heights, color, false),
             }
         }
         Primitive::Line {
@@ -400,6 +407,35 @@ fn draw_segments(
         left += length;
     }
     left
+}
+
+/// One bar per value, the area split evenly between them: columns growing
+/// up from the bottom, or rows growing right from the left. A `BAR_GAP` after
+/// each keeps neighbours apart.
+fn draw_spread(
+    canvas: &mut Canvas,
+    (x, y, width, height): (u32, u32, u32, u32),
+    fractions: &[f32],
+    color: Rgba,
+    columns: bool,
+) {
+    let count = fractions.len().max(1) as u32;
+    let (across, along) = if columns {
+        (width, height)
+    } else {
+        (height, width)
+    };
+    let pitch = across / count;
+    let thickness = pitch.saturating_sub(BAR_GAP).max(1);
+    for (index, fraction) in fractions.iter().enumerate() {
+        let start = index as u32 * pitch;
+        let length = (fraction.clamp(0.0, 1.0) * along as f32).round() as u32;
+        if columns {
+            canvas.fill(x + start, y + height - length, thickness, length, color);
+        } else {
+            canvas.fill(x, y + start, length, thickness, color);
+        }
+    }
 }
 
 /// The values joined at the places of the bars of `draw_graph`, so both
@@ -634,6 +670,52 @@ mod tests {
         assert_eq!(canvas.pixel(right - 4, bottom - 1), BG);
         assert!((right - 4..right).all(|x| column(x) > 0));
         assert_eq!(column(right - 5), 0);
+    }
+
+    fn red_in(canvas: &Canvas, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> usize {
+        xs.flat_map(|x| ys.clone().map(move |y| (x, y)))
+            .filter(|(x, y)| canvas.pixel(*x, *y) == RED_PIXEL)
+            .count()
+    }
+
+    #[test]
+    fn columns_spread_one_value_each_across_the_width() {
+        let fonts = Fonts::embedded();
+        let (width, height) = (2 * fonts.cell_width(), fonts.cell_height());
+        let graph = |style| Primitive::Graph {
+            area: Rect::new(0, 0, 2, 1),
+            heights: vec![1.0, 0.0, 0.5, 0.0],
+            color: RED,
+            style,
+        };
+        let columns = canvas(2, 1, &[graph(GraphStyle::Columns)]);
+        let quarter = width / 4;
+        // Full height in the first quarter, half in the third, none between.
+        assert_eq!(columns.pixel(0, 0), RED_PIXEL);
+        assert_eq!(columns.pixel(0, height - 1), RED_PIXEL);
+        assert_eq!(red_in(&columns, quarter..2 * quarter, 0..height), 0);
+        assert_eq!(columns.pixel(2 * quarter, height - 1), RED_PIXEL);
+        assert_eq!(columns.pixel(2 * quarter, height / 2 - 1), BG);
+        // The gap after each column keeps neighbours apart.
+        assert_eq!(columns.pixel(quarter - 1, height - 1), BG);
+    }
+
+    #[test]
+    fn rows_stack_one_value_each_down_the_height() {
+        let fonts = Fonts::embedded();
+        let (width, height) = (2 * fonts.cell_width(), fonts.cell_height());
+        let graph = Primitive::Graph {
+            area: Rect::new(0, 0, 2, 1),
+            heights: vec![1.0, 0.0, 0.5, 0.0],
+            color: RED,
+            style: GraphStyle::Rows,
+        };
+        let rows = canvas(2, 1, &[graph]);
+        let pitch = height / 4;
+        assert_eq!(rows.pixel(width - 1, 0), RED_PIXEL);
+        assert_eq!(red_in(&rows, 0..width, pitch..2 * pitch), 0);
+        assert_eq!(rows.pixel(width / 2 - 1, 2 * pitch), RED_PIXEL);
+        assert_eq!(rows.pixel(width / 2 + 1, 2 * pitch), BG);
     }
 
     #[test]
