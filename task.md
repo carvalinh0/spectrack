@@ -24,13 +24,13 @@ Passo 2a feito na branch `feat/step-2a-visual-proof` (sobre a do passo 1), aprov
 | Anti-cheat | Nada é injetado nem lido do processo do jogo, então o comportamento é o mesmo com ou sem anti-cheat |
 | Interface | Janela gráfica própria: ratatui monta a grade de caracteres, nosso backend desenha com fonte pixelada |
 | Fonte | Padrão: Terminus Bold embutida. Opções na aba Geral: Terminus normal embutida ou uma fonte monoespaçada instalada no Windows (rasterizada no app com `fontdue`, sai suavizada). Decisão de 2026-12-13 |
-| Sensores | Driver PawnIO obrigatório; app roda como administrador. Cada métrica que precisa de administrador ou do PawnIO é marcada nas configurações (ver "Catálogo de métricas") |
+| Sensores | Driver PawnIO para os sensores de CPU, memória e placa-mãe. Ao iniciar, o app verifica o que consegue ler; o que não dá fica desabilitado nas configurações, marcado "não suportado" ou com o acesso que falta. Opção "sempre iniciar como administrador" na aba Geral (decisão de 2026-12-13) |
 | Padrão na tela | FPS, tempo de quadro com gráfico, 1% e 0,1% low, uso e temperatura de CPU e GPU, RAM, VRAM |
 | Detecção | Automática (3D em tela cheia, Steam/Epic) + lista; dá para marcar "não é jogo" |
 | Atalhos | F10 configurações, F9 ocultar; ambos configuráveis |
 | Segundo plano | Ícone na bandeja |
 | Aba Jogo | Perfil (estatísticas e posição) por jogo. Sem limite de FPS: ele exigia a injeção |
-| Temas | Campo incompatível é ignorado; mensagem clara com a versão do tema e os campos ignorados |
+| Temas | Lista de estilos: a pessoa escolhe qual usar e importa outros por arquivo ou link; o importado é baixado e fica guardado localmente. Campo incompatível é ignorado; mensagem clara com a versão do tema e os campos ignorados |
 | Idiomas | Projeto em inglês (código, testes, README e guias). Só os textos do app são traduzidos: en, pt-BR, zh-CN e zh-TW. Na primeira vez segue o idioma do Windows (português ou chinês), senão inglês; o menu tem "automático". Chinês com a GNU Unifont embutida (bitmap, SIL OFL 1.1), só os caracteres usados. Decisão de 2026-12-13 |
 | Entrega | Instalador; versão única com tudo; git + GitHub com CI em Windows |
 | Versões | `ANO.FEAT.FIX` (ex.: 2026.3.1): feat ou mudança incompatível sobe o meio, fix sobe o fim, ano novo zera os dois. A cada push na `main` o CI abre ou atualiza o PR "chore(release): vX" (branch `release/next`) com a versão e o CHANGELOG, e guarda o zip como artefato; o usuário decide quando aprovar. Ao aprovar, o CI cria a tag e a release com o zip. Mesmo fluxo do spacejunk, regra de versão do leaf (`.github/workflows/release.yml`) |
@@ -139,7 +139,7 @@ Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas d
 |---|---|---|---|
 | FPS e tempo de quadro (gráfico) | ETW | A | ✓ |
 | FPS médio, mínimo e máximo da sessão | ETW + `core` | A | ✓ (a sessão começa e termina por atalho) |
-| 1% e 0,1% low | ETW + `core` | A | ✓ Hoje é percentil (decisão de 2026-12-13); o Afterburner usa a média dos piores quadros; dá para oferecer as duas |
+| 1% e 0,1% low | ETW + `core` | A | ✓ As duas formas, à escolha: percentil (padrão) e média dos piores quadros, como no Afterburner (decisão de 2026-12-13) |
 | API gráfica (D3D11, D3D12, Vulkan, OpenGL) | ETW de carregamento de DLLs pelo jogo | A | ~ dedução: um jogo pode carregar mais de uma |
 | GPU Busy | ETW, como o PresentMon 2 | A | ✓ |
 | Latência até a tela | ETW | A | ✓ |
@@ -154,7 +154,8 @@ Como no Afterburner, com o visual de `infos.png`:
 - **Blocos:** a sobreposição é uma lista de blocos, um por componente, mais o de quadros. As métricas de um bloco ficam juntas, uma embaixo da outra (uso e consumo da CPU nunca separados por métrica de outro componente). A ordem dos blocos e a das métricas dentro de cada bloco são configuráveis.
 - **Por métrica:** ligada ou desligada; formato texto, barra, gráfico ou texto e gráfico ao mesmo tempo; cor do texto e do gráfico; tamanho normal ou grande; rótulo editável; mínimo e máximo do gráfico. A largura e a altura da sobreposição se ajustam ao que está ligado.
 - **Por núcleo e por thread:** em grade compacta, várias por linha, para 16 threads não virarem 16 linhas. A forma é aprovada por você lado a lado com `infos.png`.
-- **Privilégio:** na aba Estatísticas, cada métrica com acesso A ou P leva uma marca, e a descrição diz o motivo: "requer executar como administrador", "requer administrador e o driver PawnIO". As de chamada não documentada dizem também "pode parar de funcionar após atualização do driver". As novas começam desligadas; o padrão na tela continua o mesmo.
+- **Privilégio e suporte:** ao iniciar, o app verifica o que consegue ler. Na aba Estatísticas, o que não dá fica desabilitado: "não suportado" quando o hardware ou o driver não oferece, ou o acesso que falta ("requer executar como administrador", "requer administrador e o driver PawnIO"). As de chamada não documentada dizem também "pode parar de funcionar após atualização do driver". As novas começam desligadas; o padrão na tela continua o mesmo. A meta é mostrar o maior número possível de informações.
+- **Informações de programa:** também são métricas: o programa em foco (nome personalizado, nome do executável, versão do arquivo, API gráfica) e o próprio Spectrack (versão). A versão vem do arquivo do executável, sem abrir o processo.
 
 ## Desenho fiel às imagens
 O ratatui não desenha nada: ele só preenche uma grade de células (caractere e cores). Quem transforma a grade em pixels é o nosso backend (`render`), sempre no app. Só a grade não reproduz `infos.png`, por isso o desenho tem duas camadas:
