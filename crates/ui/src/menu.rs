@@ -49,7 +49,8 @@ impl Tab {
                 Row::Setting(Setting::Language),
                 Row::Setting(Setting::UpdateInterval),
                 Row::Setting(Setting::WindowOpacity),
-                Row::Setting(Setting::ContentOpacity),
+                Row::Setting(Setting::TextOpacity),
+                Row::Setting(Setting::GraphOpacity),
                 Row::Setting(Setting::Lows),
             ],
             Tab::Stats => layout
@@ -526,7 +527,8 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::Language => "setting.language",
         Setting::UpdateInterval => "setting.update_interval",
         Setting::WindowOpacity => "setting.window_opacity",
-        Setting::ContentOpacity => "setting.content_opacity",
+        Setting::TextOpacity => "setting.text_opacity",
+        Setting::GraphOpacity => "setting.graph_opacity",
         Setting::Lows => "setting.lows",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
@@ -616,7 +618,8 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::Language => "setting.language.description",
         Setting::UpdateInterval => "setting.update_interval.description",
         Setting::WindowOpacity => "setting.window_opacity.description",
-        Setting::ContentOpacity => "setting.content_opacity.description",
+        Setting::TextOpacity => "setting.text_opacity.description",
+        Setting::GraphOpacity => "setting.graph_opacity.description",
         Setting::Lows => "setting.lows.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
@@ -668,7 +671,8 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
             Some(percent) => return format!("{percent}%"),
             None => "value.theme".to_string(),
         },
-        Setting::ContentOpacity => return format!("{}%", settings.content_opacity),
+        Setting::TextOpacity => return format!("{}%", settings.text_opacity),
+        Setting::GraphOpacity => return format!("{}%", settings.graph_opacity),
         Setting::Lows => match settings.lows {
             Lows::Percentile => "lows.percentile".to_string(),
             Lows::AverageOfWorst => "lows.average_of_worst".to_string(),
@@ -824,10 +828,10 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
-        press(&mut menu, &mut settings, &[Input::Down; 6]);
-        assert_eq!((menu.tab, menu.row), (0, 4));
+        press(&mut menu, &mut settings, &[Input::Down; 7]);
+        assert_eq!((menu.tab, menu.row), (0, 5));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 4));
+        assert_eq!((menu.tab, menu.row), (0, 5));
         press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
         assert_eq!((menu.tab, menu.row), (1, 0));
         assert_eq!(settings, Settings::default());
@@ -846,7 +850,7 @@ mod tests {
         );
         press(&mut menu, &mut settings, &[Input::Enter, Input::Enter]);
         assert_eq!(
-            (settings.window_opacity, settings.content_opacity),
+            (settings.window_opacity, settings.text_opacity),
             (Some(100), 80)
         );
         let screen = screen_of(&menu, &settings, &readable());
@@ -887,7 +891,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics"));
-        assert!(row(&screen, 1).ends_with("1/5"));
+        assert!(row(&screen, 1).ends_with("1/6"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
@@ -901,21 +905,23 @@ mod tests {
     fn general_tab_offers_how_lows_are_taken() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, 6).starts_with("  Lows"));
-        assert!(row(&screen, 6).ends_with("percentile"));
-        press(&mut menu, &mut settings, &[Input::Down; 4]);
+        assert!(row(&screen, 7).starts_with("  Lows"));
+        assert!(row(&screen, 7).ends_with("percentile"));
+        press(&mut menu, &mut settings, &[Input::Down; 5]);
         press(&mut menu, &mut settings, &[Input::Enter]);
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, 6).ends_with("average of worst"));
+        assert!(row(&screen, 7).ends_with("average of worst"));
     }
 
     #[test]
-    fn general_tab_shows_both_opacities() {
+    fn general_tab_shows_the_three_opacities() {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 4).starts_with("  Window opacity"));
         assert!(row(&screen, 4).ends_with("theme"));
-        assert!(row(&screen, 5).starts_with("  Text and graph opacity"));
+        assert!(row(&screen, 5).starts_with("  Text opacity"));
         assert!(row(&screen, 5).ends_with("100%"));
+        assert!(row(&screen, 6).starts_with("  Graph opacity"));
+        assert!(row(&screen, 6).ends_with("100%"));
     }
 
     #[test]
