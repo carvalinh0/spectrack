@@ -3,6 +3,7 @@
 //! `core` parses. PresentMon reads the frames from ETW, so nothing runs
 //! inside the game (user ruling, 2026-12-13).
 
+use crate::elevation::elevated;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -10,17 +11,12 @@ use std::process::{Child, Command, Stdio};
 use std::ptr::null;
 use std::sync::mpsc::{self, Receiver, TryIter};
 use std::thread;
-use windows_sys::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
-use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
-};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// Shipped next to `spectrack.exe`.
 const EXECUTABLE: &str = "PresentMon.exe";
@@ -172,31 +168,6 @@ fn kill_on_close_job() -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     Ok(job)
-}
-
-/// Whether this process runs with administrator rights.
-fn elevated() -> bool {
-    let mut token = std::ptr::null_mut();
-    // SAFETY: the pseudo handle of this process needs no closing; `token`
-    // is written on success.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
-    }
-    // SAFETY: `token` is a new handle this function owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let mut size = 0;
-    // SAFETY: `elevation` is the struct this class writes, with its size.
-    let read = unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenElevation,
-            (&raw mut elevation).cast(),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut size,
-        )
-    };
-    read != 0 && elevation.TokenIsElevated != 0
 }
 
 #[cfg(test)]
