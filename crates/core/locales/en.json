@@ -97,7 +97,7 @@
   "support.needs_admin.description": "Run Spectrack as administrator to read this metric.",
   "support.needs_pawnio.description": "Needs Spectrack run as administrator and the PawnIO driver installed.",
   "description.block": "Enter opens the block's title and Delete. Shift+Up/Down moves the block.",
-  "description.frames": "Enter opens Delete. Shift+Up/Down moves the block.",
+  "description.frames": "Enter opens the option to delete the block. Shift+Up/Down moves it.",
   "description.item": "Enter opens this metric's options. Shift+Up/Down moves it in its block.",
   "description.graph": "None, a line under the row, a bar behind it, or a graph over time.",
   "description.size": "Size of the FPS number.",
