@@ -1,14 +1,19 @@
 //! The settings menu, laid out after `configurações.png`: title and tabs, the
 //! tab's subtitle with the selected row's position, one row per setting, the
 //! selected setting's description and the shortcut footer.
+//!
+//! In the Statistics tab each block and metric opens a page of its own
+//! settings, and Shift+Up/Down reorders them. A row does one thing on Enter:
+//! open a page, change a setting or start typing, never two of them.
 
+use crate::overlay::{self, LABEL_MAX, WIDTH as OVERLAY_WIDTH};
 use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
-use spectrack_core::display::Layout;
+use spectrack_core::display::{self, COLORS, Format, Item, Layout, Size, Title};
 use spectrack_core::i18n::Texts;
-use spectrack_core::reading::{Kind, Metric};
+use spectrack_core::reading::{Kind, Metric, Snapshot, Support};
 use spectrack_core::settings::{Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
@@ -17,9 +22,9 @@ use std::ops::Range;
 /// Fits the Portuguese footer, the longest line, with a margin.
 const WIDTH: u16 = 74;
 const ROWS_TOP: u16 = 2;
-/// Rows of the longest tab, the items of `Layout::default`, so the menu keeps
-/// its size across tabs.
-const MAX_ROWS: u16 = 11;
+/// Rows of the longest list, the Statistics tab of `Layout::default`: four
+/// block headers and eleven metrics. The menu keeps this size everywhere.
+const MAX_ROWS: u16 = 15;
 const DESCRIPTION_Y: u16 = ROWS_TOP + MAX_ROWS + 1;
 const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
 const HEIGHT: u16 = FOOTER_Y + 1;
@@ -36,15 +41,21 @@ enum Tab {
 const TABS: [Tab; 2] = [Tab::General, Tab::Stats];
 
 impl Tab {
-    fn settings(self, layout: &Layout) -> Vec<Setting> {
+    fn rows(self, layout: &Layout) -> Vec<Row> {
         match self {
-            Tab::General => vec![Setting::Language, Setting::UpdateInterval],
+            Tab::General => vec![
+                Row::Setting(Setting::Language),
+                Row::Setting(Setting::UpdateInterval),
+            ],
             Tab::Stats => layout
                 .blocks
                 .iter()
                 .enumerate()
                 .flat_map(|(block, b)| {
-                    (0..b.items.len()).map(move |item| Setting::Item { block, item })
+                    let items = (0..b.items.len()).map(move |item| Target::Item(block, item));
+                    std::iter::once(Target::Block(block))
+                        .chain(items)
+                        .map(Row::Open)
                 })
                 .collect(),
         }
@@ -58,6 +69,34 @@ impl Tab {
     }
 }
 
+/// A block or one of its metrics, as indexed in `Layout`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Block(usize),
+    Item(usize, usize),
+}
+
+/// A text the user types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Label(usize, usize),
+    Title(usize),
+}
+
+/// What Enter does on a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    Setting(Setting),
+    Open(Target),
+    Edit(Field),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Page {
+    target: Target,
+    row: usize,
+}
+
 /// Keys and clicks the menu understands. A click is in cells of the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
@@ -67,7 +106,15 @@ pub enum Input {
     Right,
     Enter,
     Escape,
-    Click { column: u16, row: u16 },
+    /// Shift+Up and Shift+Down: move the selected block or metric.
+    MoveUp,
+    MoveDown,
+    Backspace,
+    Char(char),
+    Click {
+        column: u16,
+        row: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,26 +123,49 @@ pub enum Action {
     Close,
 }
 
-/// Which tab and row are selected.
+/// Which tab and row are selected, the page open over the list, and the
+/// text being typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Menu {
     tab: usize,
     row: usize,
+    page: Option<Page>,
+    editing: Option<String>,
 }
 
 impl Menu {
     /// Up and Down move between rows, Left and Right between tabs, both
-    /// stopping at the ends; Enter changes the selected setting. A click
-    /// selects a tab or a row, and a click on the selected row changes it.
-    pub fn handle(&mut self, input: Input, settings: &mut Settings, texts: &Texts) -> Action {
+    /// stopping at the ends; Enter acts on the selected row and Esc goes back
+    /// one level. A click selects a tab or a row, and a click on the selected
+    /// row acts on it.
+    pub fn handle(
+        &mut self,
+        input: Input,
+        settings: &mut Settings,
+        snapshot: &Snapshot,
+        texts: &Texts,
+    ) -> Action {
+        if self.editing.is_some() {
+            self.type_text(input, settings);
+            return Action::Stay;
+        }
         match input {
-            Input::Up => self.row = self.row.saturating_sub(1),
-            Input::Down => self.row = (self.row + 1).min(self.rows(settings).len() - 1),
-            Input::Left => self.select_tab(self.tab.saturating_sub(1)),
-            Input::Right => self.select_tab((self.tab + 1).min(TABS.len() - 1)),
-            Input::Enter => settings.cycle(self.selected(settings)),
+            Input::Up => *self.cursor() = self.position().saturating_sub(1),
+            Input::Down => {
+                let last = self.rows(&settings.layout).len() - 1;
+                *self.cursor() = (self.position() + 1).min(last);
+            }
+            Input::Left if self.page.is_none() => self.select_tab(self.tab.saturating_sub(1)),
+            Input::Right if self.page.is_none() => {
+                self.select_tab((self.tab + 1).min(TABS.len() - 1));
+            }
+            Input::Enter => self.activate(settings, snapshot),
+            Input::Escape if self.page.is_some() => self.page = None,
             Input::Escape => return Action::Close,
-            Input::Click { column, row } => self.click(column, row, settings, texts),
+            Input::MoveUp => self.move_row(true, settings),
+            Input::MoveDown => self.move_row(false, settings),
+            Input::Click { column, row } => self.click(column, row, settings, snapshot, texts),
+            Input::Left | Input::Right | Input::Backspace | Input::Char(_) => {}
         }
         Action::Stay
     }
@@ -103,10 +173,12 @@ impl Menu {
     pub fn screen(
         &self,
         settings: &Settings,
+        snapshot: &Snapshot,
         theme: &Theme,
         texts: &Texts,
         hide_key: &str,
     ) -> Screen {
+        let layout = &settings.layout;
         let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
         buffer.set_style(
             Rect::new(0, 0, WIDTH, 1),
@@ -123,16 +195,9 @@ impl Menu {
             put(&mut buffer, span.start, 0, &text, rgb);
         }
 
-        let tab = TABS[self.tab];
-        put(
-            &mut buffer,
-            1,
-            1,
-            texts.get(&format!("{}.subtitle", tab.key())),
-            theme.text,
-        );
-        let rows = self.rows(settings);
-        let counter = format!("{}/{}", self.row + 1, rows.len());
+        put(&mut buffer, 1, 1, &self.subtitle(layout, texts), theme.text);
+        let rows = self.rows(layout);
+        let counter = format!("{}/{}", self.position() + 1, rows.len());
         put(
             &mut buffer,
             WIDTH - 1 - width(&counter),
@@ -140,33 +205,16 @@ impl Menu {
             &counter,
             theme.text,
         );
+        self.draw_rows(&mut buffer, &rows, settings, snapshot, theme, texts);
 
-        for (index, setting) in rows.iter().enumerate() {
-            let y = ROWS_TOP + index as u16;
-            if index == self.row {
-                buffer.set_style(
-                    Rect::new(0, y, WIDTH, 1),
-                    Style::new().bg(color(theme.selection)),
-                );
-            }
-            put(
-                &mut buffer,
-                LABEL_X,
-                y,
-                texts.get(&label_key(*setting, settings)),
-                theme.strong,
-            );
-            put(
-                &mut buffer,
-                VALUE_X,
-                y,
-                &value(*setting, settings, texts),
-                theme.value,
-            );
-        }
-
-        let description = texts.get(description_key(self.selected(settings)));
-        put(&mut buffer, 1, DESCRIPTION_Y, description, theme.strong);
+        let description = description_key(self.selected(layout), layout, snapshot);
+        put(
+            &mut buffer,
+            1,
+            DESCRIPTION_Y,
+            texts.get(description),
+            theme.strong,
+        );
         put(
             &mut buffer,
             1,
@@ -174,7 +222,7 @@ impl Menu {
             texts.get("menu.applies_now"),
             theme.note,
         );
-        let footer = texts.get("menu.footer").replace("{key}", hide_key);
+        let footer = texts.get(self.footer_key()).replace("{key}", hide_key);
         put(&mut buffer, 1, FOOTER_Y, &footer, theme.text);
 
         let separators = [1, FOOTER_Y - 1].map(|y| Primitive::Line {
@@ -188,22 +236,139 @@ impl Menu {
         }
     }
 
-    fn rows(&self, settings: &Settings) -> Vec<Setting> {
-        TABS[self.tab].settings(&settings.layout)
+    fn draw_rows(
+        &self,
+        buffer: &mut Buffer,
+        rows: &[Row],
+        settings: &Settings,
+        snapshot: &Snapshot,
+        theme: &Theme,
+        texts: &Texts,
+    ) {
+        let layout = &settings.layout;
+        for (index, row) in rows.iter().enumerate() {
+            let y = ROWS_TOP + index as u16;
+            let selected = index == self.position();
+            if selected {
+                buffer.set_style(
+                    Rect::new(0, y, WIDTH, 1),
+                    Style::new().bg(color(theme.selection)),
+                );
+            }
+            put(
+                buffer,
+                LABEL_X,
+                y,
+                &label(*row, layout, texts),
+                theme.strong,
+            );
+            let (value, rgb) = match (&self.editing, selected) {
+                (Some(text), true) => (format!("{text}_"), theme.value),
+                _ if support(*row, layout, snapshot) != Support::Yes => {
+                    (value(*row, settings, snapshot, texts), theme.text)
+                }
+                _ => (value(*row, settings, snapshot, texts), theme.value),
+            };
+            put(buffer, VALUE_X, y, &value, rgb);
+        }
     }
 
-    fn selected(&self, settings: &Settings) -> Setting {
-        self.rows(settings)[self.row]
+    fn rows(&self, layout: &Layout) -> Vec<Row> {
+        match self.page {
+            Some(page) => page_rows(page.target, layout),
+            None => TABS[self.tab].rows(layout),
+        }
+    }
+
+    fn position(&self) -> usize {
+        self.page.map_or(self.row, |page| page.row)
+    }
+
+    fn cursor(&mut self) -> &mut usize {
+        match &mut self.page {
+            Some(page) => &mut page.row,
+            None => &mut self.row,
+        }
+    }
+
+    fn selected(&self, layout: &Layout) -> Row {
+        self.rows(layout)[self.position()]
     }
 
     fn select_tab(&mut self, tab: usize) {
+        self.page = None;
         if tab != self.tab {
             self.tab = tab;
             self.row = 0;
         }
     }
 
-    fn click(&mut self, column: u16, row: u16, settings: &mut Settings, texts: &Texts) {
+    fn activate(&mut self, settings: &mut Settings, snapshot: &Snapshot) {
+        let layout = &settings.layout;
+        match self.selected(layout) {
+            Row::Setting(setting) => settings.cycle(setting),
+            row @ Row::Open(target) => {
+                let readable = support(row, layout, snapshot) == Support::Yes;
+                if readable && !page_rows(target, layout).is_empty() {
+                    self.page = Some(Page { target, row: 0 });
+                }
+            }
+            Row::Edit(field) => self.editing = Some(field_text(field, layout).to_string()),
+        }
+    }
+
+    /// While typing, Enter keeps the text and Esc drops it. A character that
+    /// would not fit where the text is shown is refused.
+    fn type_text(&mut self, input: Input, settings: &mut Settings) {
+        let Row::Edit(field) = self.selected(&settings.layout) else {
+            return;
+        };
+        let Some(text) = &mut self.editing else {
+            return;
+        };
+        match input {
+            Input::Char(ch) if width(&format!("{text}{ch}")) <= max_width(field) => text.push(ch),
+            Input::Backspace => {
+                text.pop();
+            }
+            Input::Enter => {
+                match field {
+                    Field::Label(block, item) => settings.set_label(block, item, text),
+                    Field::Title(block) => settings.set_custom_title(block, text),
+                }
+                self.editing = None;
+            }
+            Input::Escape => self.editing = None,
+            _ => {}
+        }
+    }
+
+    /// The selection follows the moved row.
+    fn move_row(&mut self, up: bool, settings: &mut Settings) {
+        if self.page.is_some() {
+            return;
+        }
+        let moved = match self.selected(&settings.layout) {
+            Row::Open(Target::Block(block)) => Target::Block(settings.move_block(block, up)),
+            Row::Open(Target::Item(block, item)) => {
+                Target::Item(block, settings.move_item(block, item, up))
+            }
+            _ => return,
+        };
+        let rows = self.rows(&settings.layout);
+        if let Some(index) = rows.iter().position(|row| *row == Row::Open(moved)) {
+            self.row = index;
+        }
+    }
+
+    fn click(
+        &mut self,
+        column: u16,
+        row: u16,
+        settings: &mut Settings,
+        snapshot: &Snapshot,
+        texts: &Texts,
+    ) {
         if row == 0 {
             if let Some(tab) = tab_spans(texts).iter().position(|s| s.contains(&column)) {
                 self.select_tab(tab);
@@ -211,12 +376,102 @@ impl Menu {
             return;
         }
         let index = row.checked_sub(ROWS_TOP).map(usize::from);
-        match index.filter(|i| *i < self.rows(settings).len()) {
-            Some(index) if index == self.row => settings.cycle(self.selected(settings)),
-            Some(index) => self.row = index,
+        match index.filter(|i| *i < self.rows(&settings.layout).len()) {
+            Some(index) if index == self.position() => self.activate(settings, snapshot),
+            Some(index) => *self.cursor() = index,
             None => {}
         }
     }
+
+    /// In a page, the path to what it sets.
+    fn subtitle(&self, layout: &Layout, texts: &Texts) -> String {
+        match self.page.map(|page| page.target) {
+            None => texts
+                .get(&format!("{}.subtitle", TABS[self.tab].key()))
+                .to_string(),
+            Some(Target::Block(block)) => texts.get(&block_key(layout, block)).to_string(),
+            Some(Target::Item(block, item)) => format!(
+                "{} / {}",
+                texts.get(&block_key(layout, block)),
+                texts.get(&item_key(layout, block, item))
+            ),
+        }
+    }
+
+    fn footer_key(&self) -> &'static str {
+        match (&self.editing, self.page, TABS[self.tab]) {
+            (Some(_), ..) => "menu.footer.edit",
+            (None, Some(_), _) => "menu.footer.page",
+            (None, None, Tab::Stats) => "menu.footer.stats",
+            (None, None, Tab::General) => "menu.footer",
+        }
+    }
+}
+
+/// The settings of a block or metric. A setting with a single choice for the
+/// metric is left out; the frames block has no title, so it has no page.
+fn page_rows(target: Target, layout: &Layout) -> Vec<Row> {
+    match target {
+        Target::Block(block) if layout.blocks[block].component.kind == Kind::Frames => Vec::new(),
+        Target::Block(block) => vec![
+            Row::Setting(Setting::Title { block }),
+            Row::Edit(Field::Title(block)),
+        ],
+        Target::Item(block, item) => {
+            let metric = layout.blocks[block].items[item].metric;
+            let offered = [
+                (true, Row::Setting(Setting::Shown { block, item })),
+                (
+                    display::formats(metric).len() > 1,
+                    Row::Setting(Setting::Format { block, item }),
+                ),
+                (
+                    display::sizes(metric).len() > 1,
+                    Row::Setting(Setting::Size { block, item }),
+                ),
+                (true, Row::Setting(Setting::Color { block, item })),
+                (
+                    display::takes_label(metric),
+                    Row::Edit(Field::Label(block, item)),
+                ),
+            ];
+            offered
+                .into_iter()
+                .filter_map(|(offer, row)| offer.then_some(row))
+                .collect()
+        }
+    }
+}
+
+/// Whether the metric of a list row can be read here; other rows always can.
+fn support(row: Row, layout: &Layout, snapshot: &Snapshot) -> Support {
+    match row {
+        Row::Open(Target::Item(block, item)) => {
+            let block = &layout.blocks[block];
+            snapshot.support(block.component, block.items[item].metric)
+        }
+        _ => Support::Yes,
+    }
+}
+
+fn field_text(field: Field, layout: &Layout) -> &str {
+    match field {
+        Field::Label(block, item) => item_of(layout, block, item).label.as_deref().unwrap_or(""),
+        Field::Title(block) => &layout.blocks[block].custom_title,
+    }
+}
+
+/// A label must fit the overlay's label column; a title gets its own row, so
+/// it may take the overlay's whole width.
+fn max_width(field: Field) -> u16 {
+    match field {
+        Field::Label(..) => LABEL_MAX,
+        Field::Title(_) => OVERLAY_WIDTH,
+    }
+}
+
+fn item_of(layout: &Layout, block: usize, item: usize) -> &Item {
+    &layout.blocks[block].items[item]
 }
 
 /// Columns of each tab label with its brackets, right-aligned in the title row.
@@ -237,21 +492,44 @@ fn tab_spans(texts: &Texts) -> Vec<Range<u16>> {
         .collect()
 }
 
+/// Metrics are indented under their block's header.
+fn label(row: Row, layout: &Layout, texts: &Texts) -> String {
+    let key = match row {
+        Row::Open(Target::Block(block)) => block_key(layout, block),
+        Row::Open(Target::Item(block, item)) => {
+            return format!("  {}", texts.get(&item_key(layout, block, item)));
+        }
+        Row::Setting(setting) => setting_key(setting).to_string(),
+        Row::Edit(Field::Label(..)) => "page.label".to_string(),
+        Row::Edit(Field::Title(_)) => "page.custom_title".to_string(),
+    };
+    texts.get(&key).to_string()
+}
+
+fn setting_key(setting: Setting) -> &'static str {
+    match setting {
+        Setting::Language => "setting.language",
+        Setting::UpdateInterval => "setting.update_interval",
+        Setting::Shown { .. } => "page.shown",
+        Setting::Format { .. } => "page.format",
+        Setting::Size { .. } => "page.size",
+        Setting::Color { .. } => "page.color",
+        Setting::Title { .. } => "page.title",
+    }
+}
+
+fn block_key(layout: &Layout, block: usize) -> String {
+    format!("block.{}", kind_key(layout.blocks[block].component.kind))
+}
+
 /// An item's label names its component too, since a metric such as usage
 /// repeats in every block.
-fn label_key(setting: Setting, settings: &Settings) -> String {
-    match setting {
-        Setting::Language => "setting.language".to_string(),
-        Setting::UpdateInterval => "setting.update_interval".to_string(),
-        Setting::Item { block, item } => {
-            let block = &settings.layout.blocks[block];
-            format!(
-                "item.{}.{}",
-                kind_key(block.component.kind),
-                metric_key(block.items[item].metric)
-            )
-        }
-    }
+fn item_key(layout: &Layout, block: usize, item: usize) -> String {
+    format!(
+        "item.{}.{}",
+        kind_key(layout.blocks[block].component.kind),
+        metric_key(item_of(layout, block, item).metric)
+    )
 }
 
 fn kind_key(kind: Kind) -> &'static str {
@@ -276,31 +554,128 @@ fn metric_key(metric: Metric) -> &'static str {
     }
 }
 
-fn description_key(setting: Setting) -> &'static str {
-    match setting {
-        Setting::Language => "setting.language.description",
-        Setting::UpdateInterval => "setting.update_interval.description",
-        _ => "setting.section.description",
+fn description_key(row: Row, layout: &Layout, snapshot: &Snapshot) -> &'static str {
+    match row {
+        Row::Setting(setting) => setting_description_key(setting),
+        Row::Edit(Field::Label(..)) => "description.label",
+        Row::Edit(Field::Title(_)) => "description.custom_title",
+        Row::Open(Target::Block(block)) if page_rows(Target::Block(block), layout).is_empty() => {
+            "description.frames"
+        }
+        Row::Open(Target::Block(_)) => "description.block",
+        Row::Open(Target::Item(..)) => match support(row, layout, snapshot) {
+            Support::Yes => "description.item",
+            Support::Unsupported => "support.unsupported.description",
+            Support::NeedsAdmin => "support.needs_admin.description",
+            Support::NeedsPawnIo => "support.needs_pawnio.description",
+        },
     }
 }
 
-fn value(setting: Setting, settings: &Settings, texts: &Texts) -> String {
-    let text = match setting {
-        Setting::Language => match settings.language {
-            Some(language) => {
-                return texts
-                    .get(&format!("language.{}", language.code()))
-                    .to_string();
-            }
-            None => texts.get("value.auto"),
+fn setting_description_key(setting: Setting) -> &'static str {
+    match setting {
+        Setting::Language => "setting.language.description",
+        Setting::UpdateInterval => "setting.update_interval.description",
+        Setting::Shown { .. } => "setting.section.description",
+        Setting::Format { .. } => "description.format",
+        Setting::Size { .. } => "description.size",
+        Setting::Color { .. } => "description.color",
+        Setting::Title { .. } => "description.title",
+    }
+}
+
+fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> String {
+    let layout = &settings.layout;
+    match row {
+        Row::Setting(setting) => setting_value(setting, settings, texts),
+        Row::Open(Target::Block(block)) => block_value(block, layout, snapshot, texts),
+        Row::Open(Target::Item(block, item)) => match support(row, layout, snapshot) {
+            Support::Yes => on_off(item_of(layout, block, item).shown, texts),
+            Support::Unsupported => texts.get("support.unsupported").to_string(),
+            Support::NeedsAdmin => texts.get("support.needs_admin").to_string(),
+            Support::NeedsPawnIo => texts.get("support.needs_pawnio").to_string(),
         },
+        Row::Edit(Field::Label(block, item)) => match &item_of(layout, block, item).label {
+            Some(label) => label.clone(),
+            None => texts.get("value.default").to_string(),
+        },
+        Row::Edit(Field::Title(block)) => layout.blocks[block].custom_title.clone(),
+    }
+}
+
+/// A block shows its title as the overlay draws it.
+fn block_value(block: usize, layout: &Layout, snapshot: &Snapshot, texts: &Texts) -> String {
+    let block = &layout.blocks[block];
+    if block.component.kind == Kind::Frames {
+        return String::new();
+    }
+    let title = overlay::title(block, snapshot, texts);
+    if title.is_empty() {
+        texts.get("title.hidden").to_string()
+    } else {
+        title
+    }
+}
+
+fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String {
+    let layout = &settings.layout;
+    let key = match setting {
+        Setting::Language => return language_value(settings, texts),
         Setting::UpdateInterval => return format!("{} ms", settings.update_interval_ms),
-        Setting::Item { block, item } if settings.layout.blocks[block].items[item].shown => {
-            texts.get("value.on")
-        }
-        Setting::Item { .. } => texts.get("value.off"),
+        Setting::Shown { block, item } => return on_off(item_of(layout, block, item).shown, texts),
+        Setting::Format { block, item } => format_key(item_of(layout, block, item).format),
+        Setting::Size { block, item } => size_key(item_of(layout, block, item).size),
+        Setting::Color { block, item } => color_key(item_of(layout, block, item).color),
+        Setting::Title { block } => title_key(layout.blocks[block].title),
     };
-    text.to_string()
+    texts.get(&key).to_string()
+}
+
+fn language_value(settings: &Settings, texts: &Texts) -> String {
+    let key = match settings.language {
+        Some(language) => format!("language.{}", language.code()),
+        None => "value.auto".to_string(),
+    };
+    texts.get(&key).to_string()
+}
+
+fn on_off(on: bool, texts: &Texts) -> String {
+    texts
+        .get(if on { "value.on" } else { "value.off" })
+        .to_string()
+}
+
+fn format_key(format: Format) -> String {
+    let name = match format {
+        Format::Text => "text",
+        Format::TextAndBar => "text_and_bar",
+        Format::TextAndGraph => "text_and_graph",
+    };
+    format!("format.{name}")
+}
+
+fn size_key(size: Size) -> String {
+    let name = match size {
+        Size::Normal => "normal",
+        Size::Large => "large",
+    };
+    format!("size.{name}")
+}
+
+/// `None` is the theme's color.
+fn color_key(rgb: Option<Rgb>) -> String {
+    let name = rgb.and_then(|rgb| COLORS.iter().find(|(_, c)| *c == rgb));
+    format!("color.{}", name.map_or("theme", |(name, _)| name))
+}
+
+fn title_key(title: Title) -> String {
+    let name = match title {
+        Title::Short => "short",
+        Title::Name => "name",
+        Title::Custom => "custom",
+        Title::Hidden => "hidden",
+    };
+    format!("title.{name}")
 }
 
 fn color(rgb: Rgb) -> Color {
@@ -315,18 +690,57 @@ fn put(buffer: &mut Buffer, x: u16, y: u16, text: &str, rgb: Rgb) {
 mod tests {
     use super::*;
     use spectrack_core::i18n::Language;
+    use spectrack_core::reading::Reading;
 
     fn texts() -> Texts {
         Texts::load(Language::En)
     }
 
-    fn press(menu: &mut Menu, settings: &mut Settings, inputs: &[Input]) -> Action {
+    /// Every metric of the default layout readable, with no values.
+    fn readable() -> Snapshot {
+        let readings = Layout::default()
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                block.items.iter().map(|item| Reading {
+                    component: block.component,
+                    metric: item.metric,
+                    support: Support::Yes,
+                    value: None,
+                    history: Vec::new(),
+                })
+            })
+            .collect();
+        Snapshot {
+            names: Vec::new(),
+            readings,
+        }
+    }
+
+    fn press_with(
+        menu: &mut Menu,
+        settings: &mut Settings,
+        snapshot: &Snapshot,
+        inputs: &[Input],
+    ) -> Action {
         let texts = texts();
         let mut action = Action::Stay;
         for input in inputs {
-            action = menu.handle(*input, settings, &texts);
+            action = menu.handle(*input, settings, snapshot, &texts);
         }
         action
+    }
+
+    fn press(menu: &mut Menu, settings: &mut Settings, inputs: &[Input]) -> Action {
+        press_with(menu, settings, &readable(), inputs)
+    }
+
+    fn typed(text: &str) -> Vec<Input> {
+        text.chars().map(Input::Char).collect()
+    }
+
+    fn screen_of(menu: &Menu, settings: &Settings, snapshot: &Snapshot) -> Screen {
+        menu.screen(settings, snapshot, &Theme::default(), &texts(), "F10")
     }
 
     fn row(screen: &Screen, y: u16) -> String {
@@ -337,21 +751,35 @@ mod tests {
             .to_string()
     }
 
+    fn labels(screen: &Screen, count: u16) -> Vec<String> {
+        (0..count)
+            .map(|y| {
+                let text = row(screen, ROWS_TOP + y);
+                text.get(LABEL_X.into()..VALUE_X.into())
+                    .unwrap_or(&text[LABEL_X.into()..])
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    const CPU_USAGE_ROW: usize = 7;
+
     #[test]
     fn rows_and_tabs_stop_at_the_ends() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
-        assert_eq!(menu, Menu { tab: 0, row: 0 });
+        assert_eq!((menu.tab, menu.row), (0, 0));
         press(
             &mut menu,
             &mut settings,
             &[Input::Down, Input::Down, Input::Down],
         );
-        assert_eq!(menu, Menu { tab: 0, row: 1 });
+        assert_eq!((menu.tab, menu.row), (0, 1));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!(menu, Menu { tab: 0, row: 1 });
+        assert_eq!((menu.tab, menu.row), (0, 1));
         press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
-        assert_eq!(menu, Menu { tab: 1, row: 0 });
+        assert_eq!((menu.tab, menu.row), (1, 0));
         assert_eq!(settings, Settings::default());
     }
 
@@ -366,84 +794,35 @@ mod tests {
     }
 
     #[test]
-    fn a_click_selects_and_a_second_click_changes() {
+    fn a_click_selects_and_a_second_click_acts() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let stats_tab = tab_spans(&texts())[1].start;
-        let cpu_row = ROWS_TOP + 5;
-        let cpu_usage = |s: &Settings| s.layout.blocks[1].items[0].shown;
+        let click = |row| Input::Click { column: 5, row };
+        let cpu_row = ROWS_TOP + CPU_USAGE_ROW as u16;
         press(
             &mut menu,
             &mut settings,
-            &[Input::Click {
-                column: stats_tab,
-                row: 0,
-            }],
+            &[
+                Input::Click {
+                    column: stats_tab,
+                    row: 0,
+                },
+                click(cpu_row),
+            ],
         );
-        press(
-            &mut menu,
-            &mut settings,
-            &[Input::Click {
-                column: 5,
-                row: cpu_row,
-            }],
-        );
-        assert_eq!(menu, Menu { tab: 1, row: 5 });
-        assert!(cpu_usage(&settings));
-        press(
-            &mut menu,
-            &mut settings,
-            &[Input::Click {
-                column: 5,
-                row: cpu_row,
-            }],
-        );
-        assert!(!cpu_usage(&settings));
-        press(
-            &mut menu,
-            &mut settings,
-            &[Input::Click {
-                column: 5,
-                row: ROWS_TOP + MAX_ROWS,
-            }],
-        );
-        assert_eq!(menu, Menu { tab: 1, row: 5 });
-    }
-
-    #[test]
-    fn stats_rows_name_each_item_of_the_layout() {
-        let mut menu = Menu::default();
-        menu.handle(Input::Right, &mut Settings::default(), &texts());
-        let screen = menu.screen(&Settings::default(), &Theme::default(), &texts(), "F10");
-        let labels: Vec<String> = (0..MAX_ROWS)
-            .map(|y| {
-                row(&screen, ROWS_TOP + y)[LABEL_X.into()..VALUE_X.into()]
-                    .trim()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                "FPS",
-                "Frame generation FPS",
-                "Frame time and graph",
-                "1% low",
-                "0.1% low",
-                "CPU usage",
-                "CPU temperature",
-                "GPU usage",
-                "GPU temperature",
-                "VRAM in use",
-                "RAM in use",
-            ]
-        );
-        assert!(row(&screen, 1).ends_with("1/11"));
+        assert_eq!((menu.tab, menu.row, menu.page), (1, CPU_USAGE_ROW, None));
+        press(&mut menu, &mut settings, &[click(cpu_row)]);
+        assert_eq!(menu.page.map(|p| p.target), Some(Target::Item(1, 0)));
+        press(&mut menu, &mut settings, &[click(ROWS_TOP)]);
+        assert!(!settings.layout.blocks[1].items[0].shown);
+        press(&mut menu, &mut settings, &[click(ROWS_TOP + MAX_ROWS)]);
+        assert_eq!(menu.page.map(|p| p.row), Some(0));
     }
 
     #[test]
     fn screen_shows_tabs_rows_and_the_selection() {
         let theme = Theme::default();
-        let screen = Menu::default().screen(&Settings::default(), &theme, &texts(), "F10");
+        let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics"));
         assert!(row(&screen, 1).ends_with("1/2"));
@@ -457,26 +836,173 @@ mod tests {
     }
 
     #[test]
-    fn screen_follows_the_tab_and_the_changed_value() {
-        let theme = Theme::default();
+    fn stats_rows_list_each_block_with_its_metrics_indented() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &[Input::Right]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(
+            labels(&screen, MAX_ROWS),
+            [
+                "Frames",
+                "  FPS",
+                "  Frame generation FPS",
+                "  Frame time and graph",
+                "  1% low",
+                "  0.1% low",
+                "CPU",
+                "  CPU usage",
+                "  CPU temperature",
+                "GPU",
+                "  GPU usage",
+                "  GPU temperature",
+                "  VRAM in use",
+                "RAM",
+                "  RAM in use",
+            ]
+        );
+        assert!(row(&screen, 1).ends_with("1/15"));
+        assert!(row(&screen, ROWS_TOP + 6).ends_with("CPU"));
+        assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
+    }
+
+    #[test]
+    fn shift_moves_a_metric_within_its_block_and_a_block_as_a_whole() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; CPU_USAGE_ROW]);
+        inputs.push(Input::MoveDown);
+        press(&mut menu, &mut settings, &inputs);
+        let cpu: Vec<Metric> = settings.layout.blocks[1]
+            .items
+            .iter()
+            .map(|i| i.metric)
+            .collect();
+        assert_eq!(cpu, [Metric::Temperature, Metric::Usage]);
+        assert_eq!(menu.row, CPU_USAGE_ROW + 1);
+
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Up, Input::Up, Input::MoveDown],
+        );
+        let kinds: Vec<Kind> = settings
+            .layout
+            .blocks
+            .iter()
+            .map(|b| b.component.kind)
+            .collect();
+        assert_eq!(kinds, [Kind::Frames, Kind::Gpu, Kind::Cpu, Kind::Memory]);
+        assert_eq!(menu.row, 10);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, 11)[10], "CPU");
+    }
+
+    #[test]
+    fn a_page_offers_only_the_choices_of_its_metric_and_esc_goes_back() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(
             &mut menu,
             &mut settings,
             &[Input::Right, Input::Down, Input::Enter],
         );
-        let screen = menu.screen(&settings, &theme, &texts(), "F10");
-        assert!(row(&screen, 0).ends_with(" General   [Statistics]"));
-        assert!(row(&screen, ROWS_TOP + 1).ends_with("off"));
-        assert_eq!(screen.buffer[(0, ROWS_TOP + 1)].bg, color(theme.selection));
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, 3), ["Show", "Size", "Color"]);
+        assert!(row(&screen, 1).starts_with(" Frames / FPS"));
+        assert_eq!(row(&screen, ROWS_TOP + 3), "");
+
+        let mut inputs = vec![Input::Escape];
+        inputs.extend([Input::Down; CPU_USAGE_ROW - 1]);
+        inputs.extend([Input::Enter, Input::Down, Input::Enter]);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, 4), ["Show", "Format", "Color", "Label"]);
+        assert!(row(&screen, ROWS_TOP + 1).ends_with("text and graph"));
+        assert_eq!(
+            settings.layout.blocks[1].items[0].format,
+            Format::TextAndGraph
+        );
+
+        press(&mut menu, &mut settings, &[Input::Escape]);
+        assert_eq!((menu.row, menu.page), (CPU_USAGE_ROW, None));
+    }
+
+    #[test]
+    fn typing_sets_a_label_within_its_width_and_esc_cancels() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; CPU_USAGE_ROW]);
+        inputs.extend([
+            Input::Enter,
+            Input::Down,
+            Input::Down,
+            Input::Down,
+            Input::Enter,
+        ]);
+        inputs.extend(typed("Tempx"));
+        inputs.push(Input::Backspace);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 3).ends_with("Temp_"));
+        assert!(row(&screen, FOOTER_Y).contains("Esc cancel"));
+
+        press(&mut menu, &mut settings, &[Input::Escape]);
+        assert_eq!(menu.editing, None);
+        assert!(menu.page.is_some());
+        let mut inputs = vec![Input::Enter];
+        inputs.extend(typed("Usage of the CPU"));
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        let label = settings.layout.blocks[1].items[0].label.as_deref();
+        assert_eq!(label, Some("Usage of the"));
+    }
+
+    #[test]
+    fn a_typed_block_title_is_chosen() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; 9]);
+        inputs.extend([Input::Enter, Input::Down, Input::Enter]);
+        inputs.extend(typed("GPU1"));
+        inputs.extend([Input::Enter, Input::Escape]);
+        press(&mut menu, &mut settings, &inputs);
+        assert_eq!(settings.layout.blocks[2].title, Title::Custom);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 9).ends_with("GPU1"));
+    }
+
+    #[test]
+    fn an_unreadable_metric_says_why_and_opens_nothing() {
+        let mut snapshot = readable();
+        let cpu_temperature = snapshot
+            .readings
+            .iter_mut()
+            .find(|r| r.component.kind == Kind::Cpu && r.metric == Metric::Temperature);
+        cpu_temperature.unwrap().support = Support::NeedsPawnIo;
+        snapshot
+            .readings
+            .retain(|r| !(r.component.kind == Kind::Gpu && r.metric == Metric::Temperature));
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; CPU_USAGE_ROW + 1]);
+        inputs.push(Input::Enter);
+        press_with(&mut menu, &mut settings, &snapshot, &inputs);
+        assert_eq!(menu.page, None);
+        let screen = screen_of(&menu, &settings, &snapshot);
+        let cpu_temperature = row(&screen, ROWS_TOP + CPU_USAGE_ROW as u16 + 1);
+        assert!(cpu_temperature.ends_with("needs administrator and the PawnIO driver"));
+        let value_color = screen.buffer[(VALUE_X, ROWS_TOP + CPU_USAGE_ROW as u16 + 1)].fg;
+        assert_eq!(value_color, color(Theme::default().text));
+        assert!(row(&screen, ROWS_TOP + 11).ends_with("not supported"));
+        assert!(row(&screen, DESCRIPTION_Y).contains("PawnIO"));
     }
 
     #[test]
     fn chinese_tabs_take_two_columns_per_character() {
         let texts = Texts::load(Language::ZhCn);
         let mut menu = Menu::default();
-        menu.handle(Input::Right, &mut Settings::default(), &texts);
-        let screen = menu.screen(&Settings::default(), &Theme::default(), &texts, "F10");
+        let (settings, snapshot) = (Settings::default(), readable());
+        menu.handle(Input::Right, &mut Settings::default(), &snapshot, &texts);
+        let screen = menu.screen(&settings, &snapshot, &Theme::default(), &texts, "F10");
         assert_eq!(screen.buffer[(WIDTH - 2, 0)].symbol(), "]");
         assert_eq!(screen.buffer[(WIDTH - 6, 0)].symbol(), "统");
     }

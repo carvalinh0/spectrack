@@ -23,15 +23,31 @@ pub enum Size {
 }
 
 /// How a block names its component on screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Title {
     /// "CPU", "GPU", "RAM".
     Short,
     /// The detected name, such as "Ryzen 7 9800X3D".
     Name,
-    Custom(String),
+    /// The block's `custom_title`, such as "GPU1".
+    Custom,
     Hidden,
 }
+
+/// The order the menu cycles through.
+pub const TITLES: [Title; 4] = [Title::Short, Title::Name, Title::Custom, Title::Hidden];
+
+/// Colors offered for a value: the accents of `infos.png` plus red and
+/// white. `None` in `Item::color` is the theme's color.
+pub const COLORS: [(&str, Rgb); 7] = [
+    ("red", Rgb(0xFF, 0x6E, 0x6E)),
+    ("orange", Rgb(0xFF, 0xB0, 0x70)),
+    ("yellow", Rgb(0xF3, 0xE7, 0x9C)),
+    ("green", Rgb(0x9F, 0xEA, 0xB3)),
+    ("blue", Rgb(0x7D, 0xBC, 0xFF)),
+    ("purple", Rgb(0xCE, 0xA2, 0xFF)),
+    ("white", Rgb(0xE6, 0xE9, 0xEA)),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -41,6 +57,9 @@ pub struct Item {
     pub size: Size,
     /// Overrides the theme's value color.
     pub color: Option<Rgb>,
+    /// Overrides the label of the item's row; the item then gets a row of
+    /// its own, since rows are shared only under the same label.
+    pub label: Option<String>,
 }
 
 impl Item {
@@ -51,6 +70,7 @@ impl Item {
             format,
             size: Size::Normal,
             color: None,
+            label: None,
         }
     }
 }
@@ -59,7 +79,36 @@ impl Item {
 pub struct Block {
     pub component: Component,
     pub title: Title,
+    /// Kept while another title is chosen, so cycling back restores it.
+    pub custom_title: String,
     pub items: Vec<Item>,
+}
+
+/// The formats the overlay can draw for a metric. A bar needs a known
+/// maximum and a graph needs history, so FPS and the lows are text only.
+pub fn formats(metric: Metric) -> &'static [Format] {
+    match metric {
+        Metric::Usage | Metric::Memory => &[Format::Text, Format::TextAndBar, Format::TextAndGraph],
+        Metric::FrameTime | Metric::Temperature => &[Format::Text, Format::TextAndGraph],
+        Metric::Fps | Metric::FrameGeneration | Metric::Low1 | Metric::Low01 => &[Format::Text],
+    }
+}
+
+/// Only the FPS has a large form, as in `infos.png`.
+pub fn sizes(metric: Metric) -> &'static [Size] {
+    match metric {
+        Metric::Fps => &[Size::Normal, Size::Large],
+        _ => &[Size::Normal],
+    }
+}
+
+/// FPS, frame generation and frame time share the header line, which has no
+/// label column.
+pub fn takes_label(metric: Metric) -> bool {
+    !matches!(
+        metric,
+        Metric::Fps | Metric::FrameGeneration | Metric::FrameTime
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +122,7 @@ impl Default for Layout {
         let block = |kind, items| Block {
             component: Component::first(kind),
             title: Title::Short,
+            custom_title: String::new(),
             items,
         };
         let fps = Item {
@@ -121,5 +171,15 @@ mod tests {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
         assert!(layout.blocks.iter().flat_map(|b| &b.items).all(|i| i.shown));
+    }
+
+    #[test]
+    fn default_formats_and_sizes_are_among_the_offered_choices() {
+        for item in Layout::default().blocks.iter().flat_map(|b| &b.items) {
+            assert!(formats(item.metric).contains(&item.format), "{item:?}");
+            assert!(sizes(item.metric).contains(&item.size), "{item:?}");
+        }
+        assert_eq!(sizes(Metric::Usage), [Size::Normal]);
+        assert!(!takes_label(Metric::Fps) && takes_label(Metric::Low1));
     }
 }
