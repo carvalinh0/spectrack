@@ -18,6 +18,8 @@ pub const LINE_STRIP: u32 = 2;
 /// Frame-time bars as in `infos.png`: 2 px wide with a 1 px gap.
 const BAR_WIDTH: u32 = 2;
 const BAR_GAP: u32 = 1;
+/// A line graph is as thick as a bar is wide, so both styles read alike.
+const GRAPH_LINE: u32 = BAR_WIDTH;
 
 /// The large FPS number is the regular font at this scale, as in `infos.png`.
 pub const LARGE_SCALE: u32 = 2;
@@ -76,15 +78,25 @@ pub enum TextSize {
     Large,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphStyle {
+    /// Vertical bars, as the frame-time graph of `infos.png`.
+    Bars,
+    /// A line joining the values.
+    Line,
+}
+
 /// Drawing that the cell grid cannot express. Areas are in cells of the
 /// buffer being drawn; the widget leaves those cells blank.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
-    /// Vertical bars, newest at the right. Heights are fractions of the area.
+    /// Recent values, newest at the right. Heights are fractions of the
+    /// area.
     Graph {
         area: Rect,
         heights: Vec<f32>,
         color: Color,
+        style: GraphStyle,
     },
     /// A line in the strip under the last row of `area`: `track` across the
     /// whole width, then each segment's fraction of it from the left.
@@ -92,6 +104,12 @@ pub enum Primitive {
         area: Rect,
         segments: Vec<(f32, Color)>,
         track: Color,
+    },
+    /// Each segment's fraction of `area`'s width from the left, behind the
+    /// grid's text and above the line strip, so filled rows stay apart.
+    Fill {
+        area: Rect,
+        segments: Vec<(f32, Color)>,
     },
     /// Text in a font size other than the grid's.
     Text {
@@ -142,6 +160,12 @@ pub fn draw(buffer: &Buffer, primitives: &[Primitive], fonts: &Fonts, background
             covered = draw_background(&mut canvas, fonts, cell, x, y);
         }
     }
+    let (behind, front): (Vec<_>, Vec<_>) = primitives
+        .iter()
+        .partition(|p| matches!(p, Primitive::Fill { .. }));
+    for primitive in behind {
+        draw_primitive(&mut canvas, fonts, primitive, area);
+    }
     for (cell, x, y) in cells {
         let color = rgba(cell.fg).unwrap_or(WHITE);
         let baseline = y + fonts.regular.ascent();
@@ -155,7 +179,7 @@ pub fn draw(buffer: &Buffer, primitives: &[Primitive], fonts: &Fonts, background
             color,
         );
     }
-    for primitive in primitives {
+    for primitive in front {
         draw_primitive(&mut canvas, fonts, primitive, area);
     }
     canvas
@@ -230,9 +254,14 @@ fn draw_primitive(canvas: &mut Canvas, fonts: &Fonts, primitive: &Primitive, ori
             area,
             heights,
             color,
+            style,
         } => {
             let color = rgba(*color).unwrap_or(WHITE);
-            draw_graph(canvas, pixels_of(*area, origin, fonts), heights, color);
+            let pixels = pixels_of(*area, origin, fonts);
+            match style {
+                GraphStyle::Bars => draw_graph(canvas, pixels, heights, color),
+                GraphStyle::Line => draw_line_graph(canvas, pixels, heights, color),
+            }
         }
         Primitive::Line {
             area,
@@ -240,6 +269,9 @@ fn draw_primitive(canvas: &mut Canvas, fonts: &Fonts, primitive: &Primitive, ori
             track,
         } => {
             draw_line(canvas, pixels_of(*area, origin, fonts), segments, *track);
+        }
+        Primitive::Fill { area, segments } => {
+            draw_fill(canvas, pixels_of(*area, origin, fonts), segments);
         }
         Primitive::Text {
             area,
@@ -307,11 +339,67 @@ fn draw_line(
 ) {
     let top = y + height - LINE_STRIP;
     canvas.fill(x, top, width, LINE_STRIP, rgba(track).unwrap_or(WHITE));
+    draw_segments(canvas, (x, top, width, LINE_STRIP), segments);
+}
+
+fn draw_fill(
+    canvas: &mut Canvas,
+    (x, y, width, height): (u32, u32, u32, u32),
+    segments: &[(f32, Color)],
+) {
+    let rows = height.saturating_sub(LINE_STRIP);
+    draw_segments(canvas, (x, y, width, rows), segments);
+}
+
+/// Each segment's fraction of `width`, side by side from the left.
+fn draw_segments(
+    canvas: &mut Canvas,
+    (x, y, width, height): (u32, u32, u32, u32),
+    segments: &[(f32, Color)],
+) {
     let mut left = x;
     for (fraction, color) in segments {
         let length = (fraction.clamp(0.0, 1.0) * width as f32).round() as u32;
-        canvas.fill(left, top, length, LINE_STRIP, rgba(*color).unwrap_or(WHITE));
+        canvas.fill(left, y, length, height, rgba(*color).unwrap_or(WHITE));
         left += length;
+    }
+}
+
+/// The values joined at the places of the bars of `draw_graph`, so both
+/// styles keep the same time scale. The line is `GRAPH_LINE` px thick and
+/// stays inside the area at either end of the range.
+fn draw_line_graph(
+    canvas: &mut Canvas,
+    (x, y, width, height): (u32, u32, u32, u32),
+    heights: &[f32],
+    color: Rgba,
+) {
+    let step = BAR_WIDTH + BAR_GAP;
+    let room = height.saturating_sub(GRAPH_LINE) as f32;
+    let points: Vec<(u32, f32)> = heights
+        .iter()
+        .rev()
+        .enumerate()
+        .map_while(|(index, fraction)| {
+            let right = width.checked_sub(index as u32 * step)?;
+            let top = y as f32 + (1.0 - fraction.clamp(0.0, 1.0)) * room;
+            (right >= BAR_WIDTH).then_some((x + right - 1, top))
+        })
+        .collect();
+    for pair in points.windows(2) {
+        let ((newer_x, newer_y), (older_x, older_y)) = (pair[0], pair[1]);
+        let at = |column: u32| {
+            let progress = (column - older_x) as f32 / (newer_x - older_x) as f32;
+            older_y + (newer_y - older_y) * progress
+        };
+        // Each column covers the rise to the next one, so steep parts stay
+        // connected.
+        for column in older_x..=newer_x {
+            let (here, next) = (at(column), at((column + 1).min(newer_x)));
+            let top = here.min(next).round() as u32;
+            let bottom = here.max(next).round() as u32;
+            canvas.fill(column, top, 1, bottom - top + GRAPH_LINE, color);
+        }
     }
 }
 
@@ -466,6 +554,7 @@ mod tests {
             area: Rect::new(0, 0, 1, 1),
             heights: vec![1.0, 0.5],
             color: RED,
+            style: GraphStyle::Bars,
         };
         let canvas = canvas(1, 1, &[graph]);
         // Newest: the last 2 px, half the height.
@@ -475,6 +564,53 @@ mod tests {
         assert_eq!(canvas.pixel(right - 3, bottom - 1), BG);
         assert_eq!(canvas.pixel(right - 4, 0), RED_PIXEL);
         assert_eq!(canvas.pixel(right - 6, bottom - 1), BG);
+    }
+
+    #[test]
+    fn line_graph_joins_the_values_without_filling_under_them() {
+        let fonts = Fonts::embedded();
+        let (right, bottom) = (fonts.cell_width(), fonts.cell_height());
+        let graph = Primitive::Graph {
+            area: Rect::new(0, 0, 1, 1),
+            heights: vec![1.0, 0.0],
+            color: RED,
+            style: GraphStyle::Line,
+        };
+        let canvas = canvas(1, 1, &[graph]);
+        let column = |x: u32| {
+            (0..bottom)
+                .filter(|y| canvas.pixel(x, *y) == RED_PIXEL)
+                .count()
+        };
+        // Newest at the bottom right, the older one 3 px left at the top.
+        assert_eq!(canvas.pixel(right - 1, bottom - 1), RED_PIXEL);
+        assert_eq!(canvas.pixel(right - 1, 0), BG);
+        assert_eq!(canvas.pixel(right - 4, 0), RED_PIXEL);
+        assert_eq!(canvas.pixel(right - 4, bottom - 1), BG);
+        assert!((right - 4..right).all(|x| column(x) > 0));
+        assert_eq!(column(right - 5), 0);
+    }
+
+    #[test]
+    fn fill_sits_behind_the_text_of_its_row() {
+        let fonts = Fonts::embedded();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buffer[(0, 0)].set_char('g').set_fg(RED);
+        let fill = Primitive::Fill {
+            area: Rect::new(0, 0, 2, 1),
+            segments: vec![(0.5, GRAY)],
+        };
+        let canvas = draw(&buffer, &[fill], &fonts, BG);
+        let half = fonts.cell_width();
+        let left: Vec<Rgba> = (0..half)
+            .flat_map(|x| (0..fonts.regular.height()).map(move |y| (x, y)))
+            .map(|(x, y)| canvas.pixel(x, y))
+            .collect();
+        assert!(left.contains(&RED_PIXEL));
+        assert!(left.iter().all(|p| *p == RED_PIXEL || *p == [9, 9, 9, 255]));
+        assert_eq!(canvas.pixel(half, 0), BG);
+        // The strip under the text stays clear, apart from the rows around.
+        assert_eq!(canvas.pixel(0, fonts.cell_height() - 1), BG);
     }
 
     #[test]
@@ -555,6 +691,7 @@ mod tests {
                     area: far,
                     heights: vec![1.0; 9],
                     color: RED,
+                    style: GraphStyle::Line,
                 },
                 Primitive::Line {
                     area: far,

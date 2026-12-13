@@ -7,12 +7,12 @@ use crate::{Screen, width};
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
-use spectrack_core::display::{Block, Format, Item, Layout, Size, Title};
+use spectrack_core::display::{Block, Graph, Item, Layout, Size, Title};
 use spectrack_core::format::{self, MISSING};
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::theme::{Rgb, Theme};
-use spectrack_render::{LARGE_SCALE, Primitive, TextSize};
+use spectrack_render::{GraphStyle, LARGE_SCALE, Primitive, TextSize};
 
 /// Wide enough for the longest row, `VRAM  14.2 / 31.9 GB`, with room between
 /// label and values as in `infos.png`.
@@ -68,6 +68,7 @@ struct Row {
     middle: Option<(String, Rgb)>,
     right: Option<(String, Rgb)>,
     bar: Option<Vec<(f32, Color)>>,
+    fill: Option<Vec<(f32, Color)>>,
 }
 
 enum Line {
@@ -78,7 +79,7 @@ enum Line {
         generated: Option<String>,
         frame_time: Option<(String, Rgb)>,
     },
-    Graph(Vec<f32>, Rgb),
+    Graph(Vec<f32>, Rgb, GraphStyle),
     Title(String),
     Row(Row),
 }
@@ -110,10 +111,11 @@ impl Line {
                 }
                 primitives.extend(draw_fps(buffer, y, text_y, fps, *large, generated, theme));
             }
-            Line::Graph(heights, rgb) => primitives.push(Primitive::Graph {
+            Line::Graph(heights, rgb, style) => primitives.push(Primitive::Graph {
                 area: Rect::new(0, y, WIDTH, GRAPH_ROWS),
                 heights: graph_heights(heights),
                 color: color(*rgb),
+                style: *style,
             }),
             Line::Title(text) => put(buffer, 0, y, text, theme.strong),
             Line::Row(row) => primitives.extend(draw_row(buffer, y, row, theme)),
@@ -154,7 +156,7 @@ fn draw_fps(
     })
 }
 
-fn draw_row(buffer: &mut Buffer, y: u16, row: &Row, theme: &Theme) -> Option<Primitive> {
+fn draw_row(buffer: &mut Buffer, y: u16, row: &Row, theme: &Theme) -> Vec<Primitive> {
     put(buffer, 0, y, &row.label, theme.text);
     if let Some((text, rgb)) = &row.middle {
         put_right(buffer, MIDDLE_END, y, text, *rgb);
@@ -162,12 +164,17 @@ fn draw_row(buffer: &mut Buffer, y: u16, row: &Row, theme: &Theme) -> Option<Pri
     if let Some((text, rgb)) = &row.right {
         put_right(buffer, WIDTH, y, text, *rgb);
     }
-    let segments = row.bar.clone()?;
-    Some(Primitive::Line {
-        area: Rect::new(0, y, WIDTH, 1),
+    let area = Rect::new(0, y, WIDTH, 1);
+    let fill = row
+        .fill
+        .clone()
+        .map(|segments| Primitive::Fill { area, segments });
+    let line = row.bar.clone().map(|segments| Primitive::Line {
+        area,
         segments,
         track: color(theme.track),
-    })
+    });
+    fill.into_iter().chain(line).collect()
 }
 
 /// The shown items of a block that this machine can read, as the lines they
@@ -231,17 +238,62 @@ fn place(
             open.right = Some((right, value_rgb));
         }
     }
+    add_graph(lines, row, item.graph, reading, theme);
+}
+
+/// A usage line or fill goes with the open row; a graph closes it and takes
+/// the lines under it.
+fn add_graph(
+    lines: &mut Vec<Line>,
+    row: &mut Option<Row>,
+    graph: Graph,
+    reading: &Reading,
+    theme: &Theme,
+) {
     let accent = accent(reading.component.kind, theme);
-    match item.format {
-        Format::Text => {}
-        Format::TextAndBar => {
-            open.bar.get_or_insert_with(|| bar(reading, accent, theme));
+    let Some(open) = row.as_mut() else {
+        return;
+    };
+    match graph {
+        Graph::None => {}
+        Graph::UsageLine => {
+            open.bar
+                .get_or_insert_with(|| bar(reading, accent, theme, |rgb| rgb));
         }
-        Format::TextAndGraph => {
+        Graph::UsageFill => {
+            let shaded = |rgb| shade(rgb, theme.background);
+            open.fill
+                .get_or_insert_with(|| bar(reading, accent, theme, shaded));
+        }
+        Graph::Bars | Graph::Line => {
             lines.extend(row.take().map(Line::Row));
-            lines.push(Line::Graph(reading.history.clone(), accent));
+            let style = graph_style(graph);
+            lines.push(Line::Graph(reading.history.clone(), accent, style));
         }
     }
+}
+
+fn graph_style(graph: Graph) -> GraphStyle {
+    if graph == Graph::Line {
+        GraphStyle::Line
+    } else {
+        GraphStyle::Bars
+    }
+}
+
+/// Share of the value's color in a usage fill; the rest is the background,
+/// so the row's text stays readable over the fill.
+const FILL_SHARE: f32 = 0.4;
+
+fn shade(rgb: Rgb, background: Rgb) -> Rgb {
+    let mix = |value: u8, under: u8| {
+        (f32::from(value) * FILL_SHARE + f32::from(under) * (1.0 - FILL_SHARE)).round() as u8
+    };
+    Rgb(
+        mix(rgb.0, background.0),
+        mix(rgb.1, background.1),
+        mix(rgb.2, background.2),
+    )
 }
 
 fn fits(row: &Row, slots: &Slots) -> bool {
@@ -275,10 +327,11 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
             frame_time,
         });
     }
-    if let Some((_, reading)) =
-        find(Metric::FrameTime).filter(|(item, _)| item.format == Format::TextAndGraph)
+    if let Some((item, reading)) =
+        find(Metric::FrameTime).filter(|(item, _)| matches!(item.graph, Graph::Bars | Graph::Line))
     {
-        lines.push(Line::Graph(reading.history.clone(), theme.graph));
+        let style = graph_style(item.graph);
+        lines.push(Line::Graph(reading.history.clone(), theme.graph, style));
     }
     for (item, reading) in shown {
         let own = own_label(reading.component, item.metric, texts);
@@ -351,9 +404,15 @@ fn slots(reading: &Reading) -> Slots {
     }
 }
 
-/// The colored segments of the line under a row. For a GPU's memory, the
+/// The colored segments of the line under a row or of its fill, each color
+/// passed through `tint`. For a GPU's memory, the
 /// game's share first, then other processes, as in `infos.png`.
-fn bar(reading: &Reading, accent: Rgb, theme: &Theme) -> Vec<(f32, Color)> {
+fn bar(
+    reading: &Reading,
+    accent: Rgb,
+    theme: &Theme,
+    tint: impl Fn(Rgb) -> Rgb,
+) -> Vec<(f32, Color)> {
     let segments: Vec<(Option<f32>, Rgb)> = match reading.value {
         Some(Value::Ratio {
             used,
@@ -373,7 +432,7 @@ fn bar(reading: &Reading, accent: Rgb, theme: &Theme) -> Vec<(f32, Color)> {
     };
     segments
         .into_iter()
-        .filter_map(|(fraction, rgb)| Some((fraction?, color(rgb))))
+        .filter_map(|(fraction, rgb)| Some((fraction?, color(tint(rgb)))))
         .collect()
 }
 
@@ -599,7 +658,7 @@ mod tests {
                     item.shown = false;
                 }
                 if item.metric == Metric::FrameTime {
-                    item.format = Format::Text;
+                    item.graph = Graph::None;
                 }
             }
         }
@@ -663,6 +722,56 @@ mod tests {
         assert_eq!(row(&screen, 6), format!("CPU{}37%", " ".repeat(14)));
         assert_eq!(row(&screen, 7), format!("Temp{}62 °C", " ".repeat(11)));
         assert!(row(&screen, 8).starts_with("GPU1 "));
+    }
+
+    #[test]
+    fn a_usage_fill_is_a_shaded_bar_behind_its_row_instead_of_the_line() {
+        let theme = Theme::default();
+        let mut layout = Layout::default();
+        layout.blocks[1].items[0].graph = Graph::UsageFill;
+        let screen = screen_of(&sample(), &layout);
+        let fills: Vec<(Rect, &Vec<(f32, Color)>)> = screen
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Fill { area, segments } => Some((*area, segments)),
+                _ => None,
+            })
+            .collect();
+        let shaded = color(shade(theme.cpu, theme.background));
+        assert_eq!(fills, [(Rect::new(0, 6, WIDTH, 1), &vec![(0.37, shaded)])]);
+        assert_ne!(shaded, color(theme.cpu));
+        assert_eq!(lines(&screen)[0], &vec![(0.98, color(theme.gpu))]);
+    }
+
+    #[test]
+    fn a_line_graph_follows_its_row_in_the_block_color() {
+        let theme = Theme::default();
+        let mut snapshot = sample();
+        snapshot.readings[6].history = vec![31.0, 62.0];
+        let mut layout = Layout::default();
+        layout.blocks[0].items[2].graph = Graph::Line;
+        layout.blocks[1].items[1].graph = Graph::Line;
+        let screen = screen_of(&snapshot, &layout);
+        let graphs: Vec<(u16, &Vec<f32>, Color, GraphStyle)> = screen
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Graph {
+                    area,
+                    heights,
+                    color,
+                    style,
+                } => Some((area.y, heights, *color, *style)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(graphs[0].3, GraphStyle::Line);
+        assert_eq!(
+            graphs[1],
+            (7, &vec![0.5, 1.0], color(theme.cpu), GraphStyle::Line)
+        );
+        assert!(row(&screen, 9).starts_with("GPU"));
     }
 
     #[test]

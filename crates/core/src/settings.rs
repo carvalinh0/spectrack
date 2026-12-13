@@ -26,7 +26,7 @@ pub enum Setting {
     Language,
     UpdateInterval,
     Shown { block: usize, item: usize },
-    Format { block: usize, item: usize },
+    Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
     Color { block: usize, item: usize },
     Title { block: usize },
@@ -59,9 +59,9 @@ impl Settings {
                 self.update_interval_ms = next(&UPDATE_INTERVALS_MS, self.update_interval_ms);
             }
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
-            Setting::Format { block, item } => {
+            Setting::Graph { block, item } => {
                 let item = self.item(block, item);
-                item.format = next(display::formats(item.metric), item.format);
+                item.graph = next(display::graphs(item.metric), item.graph);
             }
             Setting::Size { block, item } => {
                 let item = self.item(block, item);
@@ -143,7 +143,7 @@ fn next<T: Copy + PartialEq>(choices: &[T], current: T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::{Format, Size};
+    use crate::display::{Graph, Size};
     use crate::reading::{Kind, Metric};
 
     #[test]
@@ -192,19 +192,25 @@ mod tests {
     }
 
     #[test]
-    fn format_size_color_and_title_cycle_through_their_choices() {
+    fn graph_size_color_and_title_cycle_through_their_choices() {
         let mut settings = Settings::default();
         let (block, item) = (2, 0);
         let gpu_usage = |s: &Settings| s.layout.blocks[block].items[item].clone();
-        let formats: Vec<Format> = (0..3)
+        let graphs: Vec<Graph> = (0..5)
             .map(|_| {
-                settings.cycle(Setting::Format { block, item });
-                gpu_usage(&settings).format
+                settings.cycle(Setting::Graph { block, item });
+                gpu_usage(&settings).graph
             })
             .collect();
         assert_eq!(
-            formats,
-            [Format::TextAndGraph, Format::Text, Format::TextAndBar]
+            graphs,
+            [
+                Graph::UsageFill,
+                Graph::Bars,
+                Graph::Line,
+                Graph::None,
+                Graph::UsageLine
+            ]
         );
         settings.cycle(Setting::Size { block, item });
         assert_eq!(gpu_usage(&settings).size, Size::Normal);
