@@ -4,6 +4,24 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
+impl Rgb {
+    /// `#RRGGBB` or `RRGGBB`, in either case; anything else is `None`.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        // from_str_radix would also take a leading '+'.
+        if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+        Some(Self(channel(0)?, channel(2)?, channel(4)?))
+    }
+
+    pub fn hex(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.0, self.1, self.2)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub background: Rgb,
@@ -47,6 +65,27 @@ impl Default for Theme {
             selection: Rgb(0x23, 0x42, 0x6E),
             separator: Rgb(0x28, 0x36, 0x3B),
             note: Rgb(0xC5, 0xEA, 0xD4),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_is_read_with_or_without_the_hash_and_written_back() {
+        assert_eq!(Rgb::from_hex("#7dbcFF"), Some(Rgb(0x7D, 0xBC, 0xFF)));
+        assert_eq!(Rgb::from_hex(" 0a0B0c "), Some(Rgb(0x0A, 0x0B, 0x0C)));
+        assert_eq!(Rgb(0x0A, 0xBC, 0xFF).hex(), "#0ABCFF");
+    }
+
+    #[test]
+    fn hex_that_is_not_six_digits_is_refused() {
+        for text in [
+            "", "#", "#7DBCF", "#7DBCFFF", "#7DBCFG", "##7DBCF", "+7DBCF",
+        ] {
+            assert_eq!(Rgb::from_hex(text), None, "{text}");
         }
     }
 }

@@ -87,6 +87,8 @@ enum Target {
 enum Field {
     Label(usize, usize),
     Title(usize),
+    /// An item's color as `#RRGGBB`.
+    Color(usize, usize),
 }
 
 /// What Enter does on a row.
@@ -378,7 +380,7 @@ impl Menu {
                     self.page = Some(Page { target, row: 0 });
                 }
             }
-            Row::Edit(field) => self.editing = Some(field_text(field, layout).to_string()),
+            Row::Edit(field) => self.editing = Some(field_text(field, layout)),
         }
     }
 
@@ -392,17 +394,11 @@ impl Menu {
             return;
         };
         match input {
-            Input::Char(ch) if width(&format!("{text}{ch}")) <= max_width(field) => text.push(ch),
+            Input::Char(ch) if accepts(field, text, ch) => text.push(ch),
             Input::Backspace => {
                 text.pop();
             }
-            Input::Enter => {
-                match field {
-                    Field::Label(block, item) => settings.set_label(block, item, text),
-                    Field::Title(block) => settings.set_custom_title(block, text),
-                }
-                self.editing = None;
-            }
+            Input::Enter if keep(field, text, settings) => self.editing = None,
             Input::Escape => self.editing = None,
             _ => {}
         }
@@ -499,6 +495,7 @@ fn page_rows(target: Target, layout: &Layout) -> Vec<Row> {
                     Row::Setting(Setting::Size { block, item }),
                 ),
                 (true, Row::Setting(Setting::Color { block, item })),
+                (true, Row::Edit(Field::Color(block, item))),
                 (
                     display::takes_label(metric),
                     Row::Edit(Field::Label(block, item)),
@@ -523,10 +520,17 @@ fn support(row: Row, layout: &Layout, snapshot: &Snapshot) -> Support {
     }
 }
 
-fn field_text(field: Field, layout: &Layout) -> &str {
+fn field_text(field: Field, layout: &Layout) -> String {
     match field {
-        Field::Label(block, item) => item_of(layout, block, item).label.as_deref().unwrap_or(""),
-        Field::Title(block) => &layout.blocks[block].custom_title,
+        Field::Label(block, item) => item_of(layout, block, item)
+            .label
+            .clone()
+            .unwrap_or_default(),
+        Field::Title(block) => layout.blocks[block].custom_title.clone(),
+        Field::Color(block, item) => item_of(layout, block, item)
+            .color
+            .map(Rgb::hex)
+            .unwrap_or_default(),
     }
 }
 
@@ -536,7 +540,30 @@ fn max_width(field: Field) -> u16 {
     match field {
         Field::Label(..) => LABEL_MAX,
         Field::Title(_) => OVERLAY_WIDTH,
+        Field::Color(..) => HEX_WIDTH,
     }
+}
+
+/// "#RRGGBB".
+const HEX_WIDTH: u16 = 7;
+
+/// A character that would not fit where the text is shown is refused, and so
+/// is one a color cannot hold: a color takes hex digits after an optional '#'.
+fn accepts(field: Field, text: &str, ch: char) -> bool {
+    let hex = ch.is_ascii_hexdigit() || (ch == '#' && text.is_empty());
+    let allowed = hex || !matches!(field, Field::Color(..));
+    allowed && width(&format!("{text}{ch}")) <= max_width(field)
+}
+
+/// Saves the typed text. A color that is neither empty nor whole is not
+/// saved, so typing goes on.
+fn keep(field: Field, text: &str, settings: &mut Settings) -> bool {
+    match field {
+        Field::Label(block, item) => settings.set_label(block, item, text),
+        Field::Title(block) => settings.set_custom_title(block, text),
+        Field::Color(block, item) => return settings.set_color(block, item, text),
+    }
+    true
 }
 
 fn item_of(layout: &Layout, block: usize, item: usize) -> &Item {
@@ -571,6 +598,7 @@ fn label(row: Row, layout: &Layout, texts: &Texts) -> String {
         Row::Setting(setting) => setting_key(setting).to_string(),
         Row::Edit(Field::Label(..)) => "page.label".to_string(),
         Row::Edit(Field::Title(_)) => "page.custom_title".to_string(),
+        Row::Edit(Field::Color(..)) => "page.hex_color".to_string(),
     };
     texts.get(&key).to_string()
 }
@@ -663,6 +691,7 @@ fn description_key(row: Row, layout: &Layout, snapshot: &Snapshot) -> &'static s
         Row::Setting(setting) => setting_description_key(setting),
         Row::Edit(Field::Label(..)) => "description.label",
         Row::Edit(Field::Title(_)) => "description.custom_title",
+        Row::Edit(Field::Color(..)) => "description.hex_color",
         Row::Open(Target::Block(block)) if page_rows(Target::Block(block), layout).is_empty() => {
             "description.frames"
         }
@@ -708,6 +737,10 @@ fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> S
             None => texts.get("value.default").to_string(),
         },
         Row::Edit(Field::Title(block)) => layout.blocks[block].custom_title.clone(),
+        Row::Edit(Field::Color(block, item)) => match item_of(layout, block, item).color {
+            Some(rgb) => rgb.hex(),
+            None => color_value(None, texts),
+        },
     }
 }
 
@@ -743,7 +776,9 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
         Setting::Shown { block, item } => return on_off(item_of(layout, block, item).shown, texts),
         Setting::Graph { block, item } => graph_key(item_of(layout, block, item).graph),
         Setting::Size { block, item } => size_key(item_of(layout, block, item).size),
-        Setting::Color { block, item } => color_key(item_of(layout, block, item).color),
+        Setting::Color { block, item } => {
+            return color_value(item_of(layout, block, item).color, texts);
+        }
         Setting::Title { block } => title_key(layout.blocks[block].title),
     };
     texts.get(&key).to_string()
@@ -783,10 +818,16 @@ fn size_key(size: Size) -> String {
     format!("size.{name}")
 }
 
-/// `None` is the theme's color.
-fn color_key(rgb: Option<Rgb>) -> String {
-    let name = rgb.and_then(|rgb| COLORS.iter().find(|(_, c)| *c == rgb));
-    format!("color.{}", name.map_or("theme", |(name, _)| name))
+/// A color of `COLORS` by its name and a typed one by its hex; `None` is the
+/// theme's color.
+fn color_value(rgb: Option<Rgb>, texts: &Texts) -> String {
+    let Some(rgb) = rgb else {
+        return texts.get("color.theme").to_string();
+    };
+    match COLORS.iter().find(|(_, c)| *c == rgb) {
+        Some((name, _)) => texts.get(&format!("color.{name}")).to_string(),
+        None => rgb.hex(),
+    }
 }
 
 fn title_key(title: Title) -> String {
@@ -1202,9 +1243,9 @@ mod tests {
             &[Input::Right, Input::Down, Input::Enter],
         );
         let screen = screen_of(&menu, &settings, &readable());
-        assert_eq!(labels(&screen, 3), ["Show", "Size", "Color"]);
+        assert_eq!(labels(&screen, 4), ["Show", "Size", "Color", "Hex color"]);
         assert!(row(&screen, 1).starts_with(" Frames / FPS"));
-        assert_eq!(row(&screen, ROWS_TOP + 3), "");
+        assert_eq!(row(&screen, ROWS_TOP + 4), "");
 
         let mut inputs = vec![Input::Escape];
         inputs.extend([Input::Down; CPU_USAGE_ROW - 1]);
@@ -1217,7 +1258,10 @@ mod tests {
         ]);
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
-        assert_eq!(labels(&screen, 4), ["Show", "Graph", "Color", "Label"]);
+        assert_eq!(
+            labels(&screen, 5),
+            ["Show", "Graph", "Color", "Hex color", "Label"]
+        );
         assert!(row(&screen, ROWS_TOP + 1).ends_with("usage bar"));
         assert_eq!(settings.layout.blocks[1].items[0].graph, Graph::UsageFill);
 
@@ -1230,18 +1274,14 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let mut inputs = vec![Input::Right];
         inputs.extend([Input::Down; CPU_USAGE_ROW]);
-        inputs.extend([
-            Input::Enter,
-            Input::Down,
-            Input::Down,
-            Input::Down,
-            Input::Enter,
-        ]);
+        inputs.push(Input::Enter);
+        inputs.extend([Input::Down; 4]);
+        inputs.push(Input::Enter);
         inputs.extend(typed("Tempx"));
         inputs.push(Input::Backspace);
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 3).ends_with("Temp_"));
+        assert!(row(&screen, ROWS_TOP + 4).ends_with("Temp_"));
         assert!(row(&screen, FOOTER_Y).contains("Esc cancel"));
 
         press(&mut menu, &mut settings, &[Input::Escape]);
@@ -1253,6 +1293,54 @@ mod tests {
         press(&mut menu, &mut settings, &inputs);
         let label = settings.layout.blocks[1].items[0].label.as_deref();
         assert_eq!(label, Some("Usage of the"));
+    }
+
+    #[test]
+    fn a_typed_hex_color_is_kept_only_when_whole() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; CPU_USAGE_ROW]);
+        inputs.extend([Input::Enter, Input::Down, Input::Down, Input::Down]);
+        inputs.push(Input::Enter);
+        inputs.extend(typed("#7dbcg"));
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        assert_eq!(menu.editing.as_deref(), Some("#7dbc"));
+
+        press(
+            &mut menu,
+            &mut settings,
+            &[typed("ff"), vec![Input::Enter]].concat(),
+        );
+        let item = |s: &Settings| s.layout.blocks[1].items[0].color;
+        assert_eq!(item(&settings), Some(Rgb(0x7D, 0xBC, 0xFF)));
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 2).ends_with("blue"));
+        assert!(row(&screen, ROWS_TOP + 3).ends_with("#7DBCFF"));
+
+        let mut inputs = vec![Input::Enter];
+        inputs.extend([Input::Backspace; 7]);
+        inputs.extend(typed("102030"));
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 2).ends_with("#102030"));
+    }
+
+    #[test]
+    fn clearing_the_hex_color_goes_back_to_the_theme() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        settings.set_color(1, 0, "#102030");
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; CPU_USAGE_ROW]);
+        inputs.extend([Input::Enter, Input::Down, Input::Down, Input::Down]);
+        inputs.push(Input::Enter);
+        inputs.extend([Input::Backspace; 7]);
+        inputs.push(Input::Enter);
+        press(&mut menu, &mut settings, &inputs);
+        assert_eq!(settings.layout.blocks[1].items[0].color, None);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 3).ends_with("theme"));
     }
 
     #[test]
