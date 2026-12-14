@@ -1,7 +1,8 @@
-Spectrack is free software under the GNU General Public License version 3
-(LICENSE, next to spectrack.exe). The installer also carries these programs
-and files from other projects, unmodified, under their own licenses. Their
-license texts are in this folder.
+Spectrack is free software under the GNU General Public License, version 3 or
+(at your option) any later version (LICENSE, next to spectrack.exe). The
+installer also carries these programs and files from other projects,
+unmodified, under their own licenses. Their license texts are in this
+folder.
 
 PresentMon 2.6.1 (PresentMon.exe)
   Intel Corporation. MIT License: PresentMon-LICENSE.txt
