@@ -9,14 +9,18 @@
 //! a fixed set of Windows' own counters and the sensors HWiNFO or AIDA64
 //! share, and the charge of Bluetooth mice and headsets.
 //! A kernel trace of our own gives the game's disk, network and page-fault
-//! activity and the longest DPC and interrupt. F10 opens the
-//! settings menu and Ctrl+F10 hides the overlay. Until the tray icon (step 5), closing the console ends the
-//! program.
+//! activity and the longest DPC and interrupt. The menu key (F10 by default)
+//! opens the settings menu and the hide key (Ctrl+F10) hides the overlay;
+//! the settings are saved in `%APPDATA%\Spectrack\config.json`. There is no
+//! console: the tray icon opens the menu and ends the program.
+
+#![windows_subsystem = "windows"]
 
 use spectrack_core::battery;
 use spectrack_core::board;
 use spectrack_core::bridge;
 use spectrack_core::capture::{Capture, ProcessSummary};
+use spectrack_core::config::Config;
 use spectrack_core::cpu::{self, CpuInput};
 use spectrack_core::dimm;
 use spectrack_core::disk;
@@ -29,7 +33,7 @@ use spectrack_core::memory;
 use spectrack_core::playback::Playback;
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
-use spectrack_core::settings::Settings;
+use spectrack_core::settings::{Settings, Shortcut};
 use spectrack_core::smu;
 use spectrack_core::tcp;
 use spectrack_core::theme::Theme;
@@ -40,23 +44,14 @@ use spectrack_platform::{
 };
 use spectrack_render::{Fonts, Opacity, overlay_size};
 use spectrack_ui::{Action, Input, Menu, Screen};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
 const GRAPH_FRAMES: usize = 110;
 
-/// F10, the default menu key, and its name on screen.
-const MENU_KEY: Hotkey = Hotkey {
-    control: false,
-    key: 0x79,
-};
-const MENU_KEY_NAME: &str = "F10";
-/// Ctrl+F10 hides or shows the overlay. Ctrl keeps it off F10 alone, and
-/// Shift+F10 is Windows' context-menu key; keys become settings in step 5.
-const HIDE_KEY: Hotkey = Hotkey {
-    control: true,
-    key: 0x79,
-};
+/// VK_F1; F2 to F12 follow it.
+const VK_F1: u16 = 0x70;
 
 /// The frame-time graph moves on at about every frame of a 60 Hz screen:
 /// Windows' timers do not come faster than its 15.6 ms clock tick, so a
@@ -82,7 +77,9 @@ fn main() -> std::io::Result<()> {
     let gpus = GpuReader::start();
     let system = SystemReader::start();
     let kernel = KernelReader::start();
-    let mut settings = Settings::default();
+    let system_language = Language::from_locale_name(&spectrack_platform::user_language());
+    let config_path = spectrack_platform::config_path();
+    let mut settings = load_settings(config_path.as_deref(), system_language);
     let snapshot = snapshot(&frames, &gpus, &system, &kernel, settings.lows);
     settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
@@ -98,12 +95,39 @@ fn main() -> std::io::Result<()> {
         system,
         kernel,
         snapshot,
-        system_language: Language::from_locale_name(&spectrack_platform::user_language()),
+        system_language,
+        config_path,
         hidden: false,
         histories: Histories::new(GRAPH_FRAMES),
     };
     app.refresh();
-    spectrack_platform::run(&mut app, MENU_KEY, HIDE_KEY)
+    let result = spectrack_platform::run(&mut app);
+    app.save();
+    if let Err(error) = &result {
+        let texts = app.texts();
+        let text = texts.get("error.windows_failed");
+        spectrack_platform::alert(&text.replace("{error}", &error.to_string()));
+    }
+    result
+}
+
+/// The saved settings, or the defaults before the first save. A file that
+/// cannot be read is kept aside and the user told, rather than lost at the
+/// next save.
+fn load_settings(path: Option<&Path>, language: Language) -> Settings {
+    let Some(Ok(Some(text))) = path.map(spectrack_platform::read_config) else {
+        return Settings::default();
+    };
+    match Config::parse(&text) {
+        Ok(config) => config.settings,
+        Err(_) => {
+            let path = path.expect("the text came from it");
+            if spectrack_platform::keep_unreadable_config(path).is_ok() {
+                spectrack_platform::alert(Texts::load(language).get("error.config_unreadable"));
+            }
+            Settings::default()
+        }
+    }
 }
 
 struct Spectrack {
@@ -129,6 +153,8 @@ struct Spectrack {
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
     system_language: Language,
+    /// Where the settings are saved; `None` keeps them for this run only.
+    config_path: Option<PathBuf>,
     /// Hidden by the hide key; the readers keep running.
     hidden: bool,
     /// Usage, memory and temperature over the last intervals, for graphs.
@@ -154,12 +180,12 @@ impl App for Spectrack {
             &settings.layout,
             theme,
             &texts,
-            MENU_KEY_NAME,
+            &settings.menu_key.name(),
         );
         let menu = self
             .menu
             .as_ref()
-            .map(|menu| menu.screen(settings, &self.snapshot, theme, &texts, MENU_KEY_NAME));
+            .map(|menu| menu.screen(settings, &self.snapshot, theme, &texts));
         let opacity = Opacity {
             text: settings.text_alpha(),
             graphs: settings.graph_alpha(),
@@ -186,6 +212,18 @@ impl App for Spectrack {
         graph.then_some(GRAPH_TICK_MS)
     }
 
+    fn hotkeys(&self) -> (Hotkey, Hotkey) {
+        (
+            hotkey(self.settings.menu_key),
+            hotkey(self.settings.hide_key),
+        )
+    }
+
+    fn tray_labels(&self) -> [String; 3] {
+        let texts = self.texts();
+        ["tray.settings", "tray.toggle_overlay", "tray.exit"].map(|key| texts.get(key).to_owned())
+    }
+
     fn handle(&mut self, event: Event) -> bool {
         let input = match event {
             Event::Tick => {
@@ -205,6 +243,7 @@ impl App for Spectrack {
             }
             Event::OverlayMoved(position) => {
                 self.settings.overlay_position = position;
+                self.save();
                 return false;
             }
             Event::HideKey => {
@@ -213,7 +252,10 @@ impl App for Spectrack {
             }
             Event::MenuKey => {
                 self.menu = match self.menu {
-                    Some(_) => None,
+                    Some(_) => {
+                        self.save();
+                        None
+                    }
                     None => Some(Menu::default()),
                 };
                 return true;
@@ -246,6 +288,7 @@ impl App for Spectrack {
         let before = matches!(input, Input::Hover { .. }).then(|| menu.clone());
         if menu.handle(input, &mut self.settings, &self.snapshot, &texts) == Action::Close {
             self.menu = None;
+            self.save();
             return true;
         }
         let changed = before.is_none_or(|before| before != *menu);
@@ -258,6 +301,20 @@ impl App for Spectrack {
 }
 
 impl Spectrack {
+    /// Saves the settings, as changes are made rather than only at exit, so
+    /// a crash or a forced shutdown keeps them. A failed save loses only
+    /// this run's changes, so the overlay goes on.
+    fn save(&self) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        let config = Config {
+            settings: self.settings.clone(),
+            ..Config::default()
+        };
+        let _ = spectrack_platform::write_config(path, &config.to_json());
+    }
+
     /// Reads every reader's latest values into the snapshot.
     fn refresh(&mut self) {
         self.snapshot = snapshot(
@@ -597,4 +654,36 @@ fn gpu_readings(gpus: &GpuReader, game: Option<u32>) -> (Vec<Reading>, Vec<(Comp
         names.push((component, gpu::display_name(&device.sample.name)));
     }
     (readings, names)
+}
+
+fn hotkey(shortcut: Shortcut) -> Hotkey {
+    Hotkey {
+        control: shortcut.control,
+        key: VK_F1 + u16::from(shortcut.function) - 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_keys_map_to_their_virtual_key_codes() {
+        let f10 = Shortcut {
+            control: true,
+            function: 10,
+        };
+        assert_eq!(
+            hotkey(f10),
+            Hotkey {
+                control: true,
+                key: 0x79
+            }
+        );
+        let f1 = Shortcut {
+            control: false,
+            function: 1,
+        };
+        assert_eq!(hotkey(f1).key, 0x70);
+    }
 }

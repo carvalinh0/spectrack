@@ -7,6 +7,7 @@
 //! focus, which it then follows, or of its monitor (`Anchor`).
 
 use crate::layered_window;
+use crate::tray::{self, Choice, Tray};
 use spectrack_core::settings::{Anchor, Placement};
 use std::io;
 use std::ptr::null_mut;
@@ -23,13 +24,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetMessageW,
-    GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer, MSG, PostMessageW, PostQuitMessage, SW_HIDE,
-    SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
-    WM_APP, WM_CHAR, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GetClientRect,
+    GetForegroundWindow, GetMessageW, GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer, MSG,
+    PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    WHEEL_DELTA, WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 /// Windows' reference DPI, 100% scaling.
@@ -51,6 +53,13 @@ const FOLLOW_MS: u32 = 16;
 
 /// Posted by the overlay when a drag ends, for the loop that owns the menu.
 const OVERLAY_DROPPED: u32 = WM_APP;
+/// What the shell sends the overlay about the tray icon.
+const TRAY_CALLBACK: u32 = WM_APP + 1;
+/// Posted by the overlay with the mouse message of a click on the icon in
+/// `wParam`, for the loop.
+const TRAY_CLICK: u32 = WM_APP + 2;
+/// Posted by the overlay when the taskbar comes back without the icon.
+const TRAY_RESTORE: u32 = WM_APP + 3;
 
 /// Topmost, out of the taskbar and the Alt+Tab list.
 const BASE_STYLE: WINDOW_EX_STYLE = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -136,12 +145,18 @@ pub trait App {
     /// Returns whether the windows must be drawn again. The pointer moves
     /// many times a second, so a move that changes nothing should say no.
     fn handle(&mut self, event: Event) -> bool;
+    /// The menu key and the hide key, asked again after every event so a
+    /// changed key applies at once.
+    fn hotkeys(&self) -> (Hotkey, Hotkey);
+    /// The tray menu's labels, in the user's language: settings, show or
+    /// hide overlay, exit.
+    fn tray_labels(&self) -> [String; 3];
 }
 
 /// Runs until the overlay window is closed. Both keys are global hotkeys;
-/// it fails when another program holds the menu key. A hide key another
-/// program holds is left out: the overlay then just cannot be hidden.
-pub fn run(app: &mut dyn App, menu_key: Hotkey, hide_key: Hotkey) -> io::Result<()> {
+/// one another program holds is left out, and the tray icon still opens the
+/// menu.
+pub fn run(app: &mut dyn App) -> io::Result<()> {
     // SAFETY: plain call; without it Windows stretches the bitmap font blurry.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: plain query.
@@ -152,13 +167,10 @@ pub fn run(app: &mut dyn App, menu_key: Hotkey, hide_key: Hotkey) -> io::Result<
         OVERLAY_STYLE | WS_EX_TRANSPARENT,
     )?;
     let menu = layered_window::create("SpectrackMenu", Some(menu_proc), BASE_STYLE)?;
-    if !register(MENU_HOTKEY_ID, menu_key) {
-        return Err(io::Error::last_os_error());
-    }
-    register(HIDE_HOTKEY_ID, hide_key);
     let mut windows = Windows {
         overlay,
         menu,
+        tray: Tray::add(overlay, TRAY_CALLBACK),
         scale,
         menu_open: false,
         game: null_mut(),
@@ -167,6 +179,7 @@ pub fn run(app: &mut dyn App, menu_key: Hotkey, hide_key: Hotkey) -> io::Result<
         graph_ms: None,
         menu_zoom: 1,
         menu_size: (0, 0),
+        hotkeys: None,
         followed: null_mut(),
         following: false,
         anchor: Anchor::Monitor,
@@ -200,6 +213,7 @@ fn register(id: i32, hotkey: Hotkey) -> bool {
 struct Windows {
     overlay: HWND,
     menu: HWND,
+    tray: Tray,
     scale: u32,
     menu_open: bool,
     /// The window that had the focus before the menu took it.
@@ -214,6 +228,8 @@ struct Windows {
     tick_ms: u32,
     /// The interval the graph timer runs at; `None` while it is stopped.
     graph_ms: Option<u32>,
+    /// The keys registered last; `None` before the first.
+    hotkeys: Option<(Hotkey, Hotkey)>,
     /// The last window in focus, not ours, that the overlay fits in.
     followed: HWND,
     /// Whether the follow timer runs.
@@ -228,18 +244,26 @@ impl Windows {
         self.show(app.frame())?;
         self.arm_tick(app.tick_ms());
         self.arm_graph(app.graph_tick_ms());
+        self.register(app.hotkeys());
         // SAFETY: `message` outlives every call that writes to it.
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: as above; the windows belong to this thread.
         while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
-            let event = if message.message == OVERLAY_DROPPED {
-                self.focus_menu();
-                self.dropped().map(Event::OverlayMoved)
-            } else if message.message == WM_TIMER && message.wParam == FOLLOW_TIMER_ID {
-                self.follow();
-                continue;
-            } else {
-                self.event(&message)
+            let event = match message.message {
+                OVERLAY_DROPPED => {
+                    self.focus_menu();
+                    self.dropped().map(Event::OverlayMoved)
+                }
+                TRAY_CLICK => self.tray_click(message.wParam as u32, app),
+                TRAY_RESTORE => {
+                    self.tray.show(TRAY_CALLBACK);
+                    continue;
+                }
+                WM_TIMER if message.wParam == FOLLOW_TIMER_ID => {
+                    self.follow();
+                    continue;
+                }
+                _ => self.event(&message),
             };
             match event {
                 Some(event) => {
@@ -248,6 +272,7 @@ impl Windows {
                     }
                     self.arm_tick(app.tick_ms());
                     self.arm_graph(app.graph_tick_ms());
+                    self.register(app.hotkeys());
                 }
                 // SAFETY: `message` came from `GetMessageW`.
                 None => unsafe {
@@ -257,6 +282,24 @@ impl Windows {
             }
         }
         Ok(())
+    }
+
+    /// Left click on the tray icon works as the menu key; right click offers
+    /// its menu, whose Exit closes the overlay and so ends the loop.
+    fn tray_click(&self, mouse: u32, app: &dyn App) -> Option<Event> {
+        match mouse {
+            WM_LBUTTONUP => Some(Event::MenuKey),
+            WM_RBUTTONUP => match self.tray.choose(self.menu, &app.tray_labels())? {
+                Choice::Settings => (!self.menu_open).then_some(Event::MenuKey),
+                Choice::ToggleOverlay => Some(Event::HideKey),
+                Choice::Exit => {
+                    // SAFETY: the overlay is a live window of this thread.
+                    unsafe { DestroyWindow(self.overlay) };
+                    None
+                }
+            },
+            _ => None,
+        }
     }
 
     /// Hotkeys, keys, clicks and pointer moves for the app; everything else goes to the
@@ -299,6 +342,23 @@ impl Windows {
     /// Screen pixels per pixel of the menu's image.
     fn menu_scale(&self) -> u32 {
         self.scale * self.menu_zoom
+    }
+
+    /// Registers the keys again when they changed. A key another program
+    /// holds stays unregistered until it is changed again.
+    fn register(&mut self, hotkeys: (Hotkey, Hotkey)) {
+        if self.hotkeys == Some(hotkeys) {
+            return;
+        }
+        self.hotkeys = Some(hotkeys);
+        // SAFETY: plain calls for this thread's hotkeys; one not registered
+        // fails harmlessly.
+        unsafe {
+            UnregisterHotKey(null_mut(), MENU_HOTKEY_ID);
+            UnregisterHotKey(null_mut(), HIDE_HOTKEY_ID);
+        }
+        register(MENU_HOTKEY_ID, hotkeys.0);
+        register(HIDE_HOTKEY_ID, hotkeys.1);
     }
 
     /// Setting the same timer id again replaces its interval.
@@ -691,6 +751,16 @@ unsafe extern "system" fn overlay_proc(
             WM_NCHITTEST => HTCAPTION as LRESULT,
             WM_EXITSIZEMOVE => {
                 PostMessageW(window, OVERLAY_DROPPED, 0, 0);
+                0
+            }
+            // The shell sends these rather than posting them, so they never
+            // reach the loop on their own.
+            TRAY_CALLBACK => {
+                PostMessageW(window, TRAY_CLICK, lparam as usize & 0xFFFF, 0);
+                0
+            }
+            _ if message == tray::taskbar_created() => {
+                PostMessageW(window, TRAY_RESTORE, 0, 0);
                 0
             }
             WM_DESTROY => {

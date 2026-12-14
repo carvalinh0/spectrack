@@ -1,4 +1,4 @@
-//! Everything Windows: sensors, ETW frame timing, game detection, hotkeys,
+//! Everything Windows: sensors, ETW frame timing, the settings file, hotkeys,
 //! tray and the overlay windows. Kept in one crate so the rest of the
 //! workspace stays portable.
 
@@ -7,6 +7,7 @@ mod adlx;
 mod amd_sensors;
 mod bluetooth;
 mod bridge;
+mod config_file;
 mod counters;
 mod cpuid;
 mod disks;
@@ -30,7 +31,9 @@ mod super_io;
 mod system_memory;
 mod system_reader;
 mod tcp_stats;
+mod tray;
 
+pub use config_file::{config_path, keep_unreadable_config, read_config, write_config};
 pub use elevation::{alert, relaunch_elevated};
 pub use foreground::foreground_process_id;
 pub use gpu_reader::{GpuDevice, GpuReader, GpuReport};

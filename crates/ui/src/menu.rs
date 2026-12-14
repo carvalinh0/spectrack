@@ -280,7 +280,6 @@ impl Menu {
         snapshot: &Snapshot,
         theme: &Theme,
         texts: &Texts,
-        hide_key: &str,
     ) -> Screen {
         let layout = &settings.layout;
         let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
@@ -332,7 +331,10 @@ impl Menu {
             texts.get("menu.applies_now"),
             theme.note,
         );
-        let footer = texts.get(self.footer_key()).replace("{key}", hide_key);
+        let footer = texts
+            .get(self.footer_key())
+            .replace("{key}", &settings.menu_key.name())
+            .replace("{hide}", &settings.hide_key.name());
         put(&mut buffer, 1, FOOTER_Y, &footer, theme.text);
 
         let separators = [1, FOOTER_Y - 1].map(|y| Primitive::Line {
@@ -1355,7 +1357,7 @@ mod tests {
     }
 
     fn screen_of(menu: &Menu, settings: &Settings, snapshot: &Snapshot) -> Screen {
-        menu.screen(settings, snapshot, &Theme::default(), &texts(), "F10")
+        menu.screen(settings, snapshot, &Theme::default(), &texts())
     }
 
     fn row(screen: &Screen, y: u16) -> String {
@@ -1715,10 +1717,19 @@ mod tests {
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
-        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide   Ctrl+F10 hide overlay"));
+        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide  Ctrl+F10 hide overlay"));
         let selection = color(theme.selection);
         assert_eq!(screen.buffer[(0, 2)].bg, selection);
         assert_ne!(screen.buffer[(0, 3)].bg, selection);
+    }
+
+    #[test]
+    fn the_footer_names_the_keys_chosen() {
+        let mut settings = Settings::default();
+        settings.step(Setting::MenuKey, false);
+        settings.step(Setting::HideKey, true);
+        let screen = screen_of(&Menu::default(), &settings, &readable());
+        assert!(row(&screen, FOOTER_Y).ends_with("F9 hide  Ctrl+F11 hide overlay"));
     }
 
     #[test]
@@ -1984,7 +1995,10 @@ mod tests {
         // Drawn from column 1 and not wrapped.
         let footers = locale_texts(|key| key.starts_with("menu.footer"));
         for (key, text) in &footers {
-            let shown = text.replace("{key}", "F10");
+            // The longest key names.
+            let shown = text
+                .replace("{key}", "Ctrl+F12")
+                .replace("{hide}", "Ctrl+F11");
             assert!(width(&shown) < WIDTH, "{key} {} {shown}", width(&shown));
         }
         assert!(footers.len() >= 20, "{}", footers.len());
@@ -2270,7 +2284,7 @@ mod tests {
         for _ in 0..2 {
             menu.handle(Input::Right, &mut Settings::default(), &snapshot, &texts);
         }
-        let screen = menu.screen(&settings, &snapshot, &Theme::default(), &texts, "F10");
+        let screen = menu.screen(&settings, &snapshot, &Theme::default(), &texts);
         assert_eq!(screen.buffer[(WIDTH - 2, 0)].symbol(), "]");
         assert_eq!(screen.buffer[(WIDTH - 10, 0)].symbol(), "配");
     }
