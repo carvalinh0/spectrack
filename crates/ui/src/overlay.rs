@@ -79,7 +79,8 @@ struct Row {
 enum Line {
     /// The FPS, frame generation's fps and the frame time.
     Header {
-        fps: Option<(String, Rgb)>,
+        /// The FPS, its color and the unit after it.
+        fps: Option<(String, Rgb, String)>,
         large: bool,
         generated: Option<String>,
         frame_time: Option<(String, Rgb)>,
@@ -143,12 +144,12 @@ fn draw_fps(
     buffer: &mut Buffer,
     y: u16,
     text_y: u16,
-    fps: &Option<(String, Rgb)>,
+    fps: &Option<(String, Rgb, String)>,
     large: bool,
     generated: &Option<String>,
     theme: &Theme,
 ) -> Option<Primitive> {
-    let (fps, rgb) = fps.as_ref()?;
+    let (fps, rgb, unit) = fps.as_ref()?;
     let scale = if large { LARGE_SCALE as u16 } else { 1 };
     let fps_width = width(fps) * scale;
     let mut x = fps_width + 1;
@@ -156,7 +157,7 @@ fn draw_fps(
         put(buffer, x, text_y, generated, theme.frame_generation);
         x += width(generated) + 1;
     }
-    put(buffer, x, text_y, "fps", theme.text);
+    put(buffer, x, text_y, unit, theme.text);
     if !large {
         put(buffer, 0, text_y, fps, *rgb);
         return None;
@@ -430,7 +431,8 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
     let find = |metric| shown.iter().find(|(item, _)| item.metric == metric);
     let fps = find(Metric::Fps).map(|(item, reading)| {
         let text = format::whole(number(reading));
-        (text, item.color.unwrap_or(theme.strong))
+        let unit = texts.get("overlay.fps").to_string();
+        (text, item.color.unwrap_or(theme.strong), unit)
     });
     let large = find(Metric::Fps).is_some_and(|(item, _)| item.size == Size::Large);
     let generated = find(Metric::FrameGeneration)
@@ -625,7 +627,10 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
             let fps = number(reading);
             let frame_time = format::frame_time_of_fps(fps);
             Slots::Two(
-                with_unit(format::whole(fps), " fps"),
+                with_unit(
+                    format::whole(fps),
+                    &format!(" {}", texts.get("overlay.fps")),
+                ),
                 with_unit(format::one_decimal(frame_time), " ms"),
             )
         }

@@ -9,6 +9,7 @@
 pub struct Columns {
     application: usize,
     process_id: usize,
+    swap_chain: usize,
     runtime: usize,
     present_mode: usize,
     frame_type: usize,
@@ -28,6 +29,9 @@ pub struct Present {
     /// The executable's file name, such as "Game.exe".
     pub application: String,
     pub process_id: u32,
+    /// A process can present to more than one window, such as a launcher
+    /// and the game; each has its own swap chain.
+    pub swap_chain: u64,
     /// "DXGI", "D3D9" or "Other".
     pub runtime: String,
     /// Such as "Hardware: Independent Flip" or "Composed: Flip".
@@ -66,6 +70,7 @@ impl Columns {
         Some(Self {
             application: find("Application")?,
             process_id: find("ProcessID")?,
+            swap_chain: find("SwapChainAddress")?,
             runtime: find("PresentRuntime")?,
             present_mode: find("PresentMode")?,
             frame_type: find("FrameType")?,
@@ -90,11 +95,16 @@ impl Columns {
         Some(Present {
             application: text(self.application)?,
             process_id: fields.get(self.process_id)?.parse().ok()?,
+            swap_chain: hex(fields.get(self.swap_chain)?)?,
             runtime: text(self.runtime)?,
             present_mode: text(self.present_mode)?,
             generated: GENERATED.contains(fields.get(self.frame_type)?),
-            time_ms: fields.get(self.time)?.parse().ok()?,
-            between_presents_ms: fields.get(self.between_presents)?.parse().ok()?,
+            time_ms: fields
+                .get(self.time)?
+                .parse()
+                .ok()
+                .filter(|ms: &f64| ms.is_finite())?,
+            between_presents_ms: time(fields.get(self.between_presents)?)?,
             between_display_change_ms: value(self.between_display_change)?,
             display_latency_ms: until_displayed.zip(cpu_busy).map(|(a, b)| a + b),
             gpu_busy_ms: value(self.gpu_busy)?,
@@ -104,12 +114,23 @@ impl Columns {
     }
 }
 
-/// `Some(None)` for `NA`, `None` for a field that is not a number.
+/// `Some(None)` for `NA`, `None` for a field that is not a time.
 fn optional(field: &str) -> Option<Option<f32>> {
     match field {
         "NA" => Some(None),
-        number => number.parse().ok().map(Some),
+        number => time(number).map(Some),
     }
+}
+
+/// Rust also reads "NaN" and "inf" as numbers; one such time would make
+/// every sum it enters NaN for the whole window, so the row is skipped.
+fn time(field: &str) -> Option<f32> {
+    let time: f32 = field.parse().ok()?;
+    (time.is_finite() && time >= 0.0).then_some(time)
+}
+
+fn hex(field: &str) -> Option<u64> {
+    u64::from_str_radix(field.trim_start_matches("0x"), 16).ok()
 }
 
 #[cfg(test)]
@@ -133,6 +154,7 @@ mod tests {
             Present {
                 application: "zen.exe".into(),
                 process_id: 16600,
+                swap_chain: 0x1FE11581BD0,
                 runtime: "DXGI".into(),
                 present_mode: "Hardware Composed: Independent Flip".into(),
                 generated: false,
@@ -193,5 +215,18 @@ mod tests {
         assert_eq!(columns.parse("zen.exe,16600,0x1"), None);
         assert_eq!(columns.parse(&SHOWN.replace(",10.4636,", ",busy,")), None);
         assert_eq!(columns.parse(&SHOWN.replace(",16600,", ",pid,")), None);
+    }
+
+    #[test]
+    fn a_time_that_is_not_finite_or_negative_skips_the_row() {
+        let columns = columns();
+        for bad in ["NaN", "inf", "-1.5"] {
+            let line = SHOWN.replace(",33.36360000000000,", &format!(",{bad},"));
+            assert_eq!(columns.parse(&line), None, "{bad}");
+            let line = SHOWN.replace(",10.4636,", &format!(",{bad},"));
+            assert_eq!(columns.parse(&line), None, "{bad}");
+        }
+        let line = SHOWN.replace(",0x1FE11581BD0,", ",chain,");
+        assert_eq!(columns.parse(&line), None);
     }
 }

@@ -8,7 +8,9 @@ use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Debug, Default)]
 pub struct Capture {
-    processes: HashMap<u32, ProcessFrames>,
+    /// By process and swap chain: a launcher window and the game in one
+    /// process would otherwise mix 100 fps and 30 fps into one average.
+    processes: HashMap<(u32, u64), ProcessFrames>,
     newest_ms: f64,
 }
 
@@ -38,8 +40,8 @@ struct ProcessFrames {
     /// Time of generated frames since the game's last frame: a game frame
     /// lasts until the game's next one, whatever was shown between.
     since_game_ms: f32,
-    /// The game has sent NVIDIA Reflex markers.
-    reflex: bool,
+    /// When the game last sent NVIDIA Reflex markers.
+    reflex_ms: Option<f64>,
     /// Oldest first, covering `WINDOW_MS`.
     shown: VecDeque<Shown>,
     application: String,
@@ -66,17 +68,37 @@ impl Capture {
     /// `WINDOW_MS`, so closed programs do not pile up.
     pub fn push(&mut self, present: Present) {
         self.newest_ms = self.newest_ms.max(present.time_ms);
-        let process = self.processes.entry(present.process_id).or_default();
+        let key = (present.process_id, present.swap_chain);
+        let process = self.processes.entry(key).or_default();
         process.push(present);
         let oldest = self.newest_ms - WINDOW_MS;
         self.processes
             .retain(|_, process| process.newest_ms().is_some_and(|time| time >= oldest));
     }
 
-    /// `None` for a process with no recent present.
+    /// `None` for a process with no recent present. A game that stopped
+    /// presenting for `CURRENT_MS` while other programs went on is hung:
+    /// its FPS is 0 rather than the last second it drew.
     pub fn summary(&self, process_id: u32, lows: Lows) -> Option<ProcessSummary> {
-        let process = self.processes.get(&process_id)?;
-        Some(process.summary(lows))
+        let process = self.busiest(process_id)?;
+        let mut summary = process.summary(lows);
+        let silent_ms = self.newest_ms - process.newest_ms().unwrap_or(self.newest_ms);
+        if silent_ms >= CURRENT_MS {
+            summary.frames.fps = Some(0.0);
+            summary.frames.frame_time_ms = Some(silent_ms as f32);
+            summary.displayed_fps = summary.displayed_fps.map(|_| 0.0);
+        }
+        Some(summary)
+    }
+
+    /// The swap chain of the process with the most frames in the window:
+    /// the game rather than its launcher.
+    fn busiest(&self, process_id: u32) -> Option<&ProcessFrames> {
+        self.processes
+            .iter()
+            .filter(|((id, _), _)| *id == process_id)
+            .max_by_key(|((_, chain), process)| (process.shown.len(), *chain))
+            .map(|(_, process)| process)
     }
 
     /// The time of the newest present of any process, on PresentMon's clock.
@@ -87,16 +109,18 @@ impl Capture {
     /// The newest `count` frame times of a process presented by `until_ms`,
     /// oldest first, for the frame-time graph.
     pub fn latest(&self, process_id: u32, count: usize, until_ms: f64) -> Vec<f32> {
-        let Some(process) = self.processes.get(&process_id) else {
+        let Some(process) = self.busiest(process_id) else {
             return Vec::new();
         };
         let mut times: Vec<f32> = process
             .shown
             .iter()
-            .take_while(|frame| frame.time_ms <= until_ms)
+            .rev()
+            .skip_while(|frame| frame.time_ms > until_ms)
             .filter_map(|frame| frame.game_ms)
+            .take(count)
             .collect();
-        times.drain(..times.len().saturating_sub(count));
+        times.reverse();
         times
     }
 
@@ -104,18 +128,20 @@ impl Capture {
     /// as the time since the frame shown before it, for the frame-time
     /// graph's second line, up to `until_ms` as `latest`.
     pub fn latest_generated(&self, process_id: u32, count: usize, until_ms: f64) -> Vec<f32> {
-        let Some(process) = self.processes.get(&process_id) else {
+        let Some(process) = self.busiest(process_id) else {
             return Vec::new();
         };
         let shown = &process.shown;
         let mut times: Vec<f32> = shown
             .iter()
-            .zip(shown.iter().skip(1))
-            .take_while(|(_, frame)| frame.time_ms <= until_ms)
-            .filter(|(_, frame)| frame.generated)
-            .map(|(before, frame)| (frame.time_ms - before.time_ms) as f32)
+            .rev()
+            .zip(shown.iter().rev().skip(1))
+            .skip_while(|(frame, _)| frame.time_ms > until_ms)
+            .filter(|(frame, _)| frame.generated)
+            .map(|(frame, before)| (frame.time_ms - before.time_ms) as f32)
+            .take(count)
             .collect();
-        times.drain(..times.len().saturating_sub(count));
+        times.reverse();
         times
     }
 }
@@ -156,12 +182,17 @@ impl ProcessFrames {
     /// markers come with each frame the game simulated, so a frame shown
     /// without them in a game that sends them was generated. Not checked
     /// against a recording (user ruling, 2026-12-14); a dropped frame has no
-    /// PC latency either way, so it is left to the game.
+    /// PC latency either way, so it is left to the game. Reflex counts as
+    /// on for `CURRENT_MS` after its last marker, so turning it off in the
+    /// game's options does not mark every later frame as generated.
     fn untimed_by_reflex(&mut self, present: &Present) -> bool {
-        self.reflex |= present.pc_latency_ms.is_some();
-        self.reflex
-            && present.pc_latency_ms.is_none()
-            && present.between_display_change_ms.is_some()
+        if present.pc_latency_ms.is_some() {
+            self.reflex_ms = Some(present.time_ms);
+        }
+        let reflex = self
+            .reflex_ms
+            .is_some_and(|marked| present.time_ms - marked <= CURRENT_MS);
+        reflex && present.pc_latency_ms.is_none() && present.between_display_change_ms.is_some()
     }
 
     fn newest_ms(&self) -> Option<f64> {
@@ -219,6 +250,7 @@ mod tests {
         Present {
             application: "Game.exe".into(),
             process_id,
+            swap_chain: 1,
             runtime: "DXGI".into(),
             present_mode: "Hardware: Independent Flip".into(),
             generated: false,
@@ -372,6 +404,50 @@ mod tests {
         }
         // The last 30 s hold presents 999 to 3999; 1000 to 3900 were dropped.
         assert_eq!(capture.summary(1, Lows::Percentile).unwrap().dropped, 30);
+    }
+
+    #[test]
+    fn reflex_turned_off_mid_game_stops_marking_frames_as_generated() {
+        let mut capture = Capture::default();
+        for i in 0..200 {
+            let mut frame = present(1, f64::from(i) * 8.0, 8.0);
+            frame.pc_latency_ms = (i % 2 == 0).then_some(25.0);
+            capture.push(frame);
+        }
+        steady(&mut capture, 1600.0, 400, 8.0);
+        let summary = capture.summary(1, Lows::Percentile).unwrap();
+        assert_eq!(summary.frames.fps, Some(125.0));
+        assert_eq!(summary.displayed_fps, None);
+    }
+
+    #[test]
+    fn the_busiest_swap_chain_of_a_process_is_the_one_shown() {
+        let mut capture = Capture::default();
+        steady(&mut capture, 0.0, 100, 10.0);
+        for i in 0..30 {
+            let mut launcher = present(1, f64::from(i) * 33.0, 33.0);
+            launcher.swap_chain = 2;
+            capture.push(launcher);
+        }
+        let summary = capture.summary(1, Lows::Percentile).unwrap();
+        assert_eq!(summary.frames.fps, Some(100.0));
+        assert_eq!(capture.latest(1, 2, f64::INFINITY), vec![10.0, 10.0]);
+    }
+
+    #[test]
+    fn a_game_that_stops_presenting_while_others_go_on_shows_0_fps() {
+        let mut capture = Capture::default();
+        steady(&mut capture, 0.0, 100, 10.0);
+        for i in 0..100 {
+            capture.push(present(2, 1000.0 + f64::from(i) * 10.0, 10.0));
+        }
+        let summary = capture.summary(1, Lows::Percentile).unwrap();
+        assert_eq!(summary.frames.fps, Some(0.0));
+        assert_eq!(summary.frames.frame_time_ms, Some(1000.0));
+        assert_eq!(summary.frames.low_1_fps, Some(100.0));
+        // Under a second of silence is a slow frame, not a hang.
+        capture.push(present(1, 2500.0, 1510.0));
+        assert!(capture.summary(1, Lows::Percentile).unwrap().frames.fps > Some(0.0));
     }
 
     #[test]

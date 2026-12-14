@@ -316,10 +316,10 @@ fn celsius(component: Component, metric: Metric, value: Option<f32>) -> Reading 
 /// sensor 2 on the RTX 50, 7 on the RTX 40 and 9 before. Unverified beyond
 /// the RTX 4070 SUPER; a sensor that reads 0 or less is missing.
 pub fn nvapi_temperatures(name: &str, sensors: &[i32]) -> (Option<f32>, Option<f32>) {
-    let rtx_50 = name.contains("RTX 50") || name.contains("Blackwell");
+    let rtx_50 = name.contains("Blackwell") || geforce_series(name, 5000);
     let junction = match () {
         _ if rtx_50 => 2,
-        _ if name.contains("RTX 40") => 7,
+        _ if name.contains("Ada") || geforce_series(name, 4000) => 7,
         _ => 9,
     };
     let at = |index: usize| {
@@ -327,6 +327,18 @@ pub fn nvapi_temperatures(name: &str, sensors: &[i32]) -> (Option<f32>, Option<f
         (raw > 0).then(|| raw as f32 / 256.0)
     };
     ((!rtx_50).then(|| at(1)).flatten(), at(junction))
+}
+
+/// A GeForce model of the series whose numbers start at `thousand`, such as
+/// 4050 to 4090: "Quadro RTX 4000" is a Turing card of the same digits.
+fn geforce_series(name: &str, thousand: u32) -> bool {
+    let model = name.find("RTX ").and_then(|at| {
+        let digits = name[at + 4..]
+            .split(|ch: char| !ch.is_ascii_digit())
+            .next()?;
+        digits.parse::<u32>().ok()
+    });
+    model.is_some_and(|model| (thousand + 50..thousand + 100).contains(&model))
 }
 
 fn link_readings(component: Component, s: &GpuSample) -> Vec<Reading> {
@@ -685,6 +697,15 @@ mod tests {
         assert_eq!(of("NVIDIA GeForce RTX 3080"), (Some(80.0), Some(90.0)));
         // The RTX 50 series reports no hotspot.
         assert_eq!(of("NVIDIA GeForce RTX 5080"), (None, Some(60.0)));
+        // Workstation names: Turing "RTX 5000" and "RTX 4000" are not the
+        // RTX 50 or RTX 40; the Ada and Blackwell ones say so.
+        assert_eq!(of("Quadro RTX 5000"), (Some(80.0), Some(90.0)));
+        assert_eq!(of("Quadro RTX 4000"), (Some(80.0), Some(90.0)));
+        assert_eq!(
+            of("NVIDIA RTX 4000 Ada Generation"),
+            (Some(80.0), Some(70.0))
+        );
+        assert_eq!(of("NVIDIA RTX PRO 6000 Blackwell"), (None, Some(60.0)));
         assert_eq!(
             nvapi_temperatures("NVIDIA GeForce RTX 3080", &[]),
             (None, None)

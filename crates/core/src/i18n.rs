@@ -2,6 +2,7 @@
 //! the project's base language; the others are translations of it.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 const EN: &str = include_str!("../locales/en.json");
 const PT_BR: &str = include_str!("../locales/pt-BR.json");
@@ -48,20 +49,33 @@ impl Language {
     }
 }
 
+/// Each language's file, parsed the first time it is asked for: the app
+/// asks at every frame, and parsing the JSON each time cost a 30 KB parse
+/// 60 times a second (review, 2026-12-14).
+static PARSED: [OnceLock<HashMap<String, String>>; 4] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
 /// The text of one language, looked up by key.
+#[derive(Clone, Copy)]
 pub struct Texts {
-    map: HashMap<String, String>,
+    map: &'static HashMap<String, String>,
 }
 
 impl Texts {
     pub fn load(language: Language) -> Self {
-        let source = match language {
-            Language::En => EN,
-            Language::PtBr => PT_BR,
-            Language::ZhCn => ZH_CN,
-            Language::ZhTw => ZH_TW,
+        let (index, source) = match language {
+            Language::En => (0, EN),
+            Language::PtBr => (1, PT_BR),
+            Language::ZhCn => (2, ZH_CN),
+            Language::ZhTw => (3, ZH_TW),
         };
-        let map = serde_json::from_str(source).expect("embedded locale file is valid JSON");
+        let map = PARSED[index].get_or_init(|| {
+            serde_json::from_str(source).expect("embedded locale file is valid JSON")
+        });
         Self { map }
     }
 
@@ -74,6 +88,13 @@ impl Texts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_is_parsed_once() {
+        let (first, again) = (Texts::load(Language::PtBr), Texts::load(Language::PtBr));
+        assert!(std::ptr::eq(first.map, again.map));
+        assert!(!std::ptr::eq(first.map, Texts::load(Language::En).map));
+    }
 
     fn keys(source: &str) -> Vec<String> {
         let map: HashMap<String, String> = serde_json::from_str(source).unwrap();
