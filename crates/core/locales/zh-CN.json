@@ -91,6 +91,8 @@
   "setting.graph_opacity": "图表不透明度",
   "setting.text_opacity.description": "叠加层文字的不透明度。",
   "setting.graph_opacity.description": "叠加层线条、条形和图表的不透明度。",
+  "setting.overlay_scale": "叠加层大小",
+  "setting.overlay_scale.description": "叠加层文字、线条和图表的大小。",
   "setting.lows": "低帧计算",
   "setting.lows.description": "1% 和 0.1% 低帧：百分位上的帧，或最慢帧的平均值。",
   "item.frames.fps": "FPS",

@@ -61,6 +61,9 @@ pub struct Image {
 /// is hidden.
 pub struct Frame {
     pub overlay: Option<Image>,
+    /// Each overlay pixel becomes `overlay_zoom` x `overlay_zoom` on top of
+    /// the screen's own scale: the 200% overlay scale.
+    pub overlay_zoom: u32,
     pub menu: Option<Image>,
 }
 
@@ -305,7 +308,7 @@ impl Windows {
     fn show(&mut self, frame: Frame) -> io::Result<()> {
         match &frame.overlay {
             Some(image) => {
-                draw(self.overlay, image, self.scale)?;
+                draw(self.overlay, image, self.scale * frame.overlay_zoom.max(1))?;
                 snap(self.overlay);
                 // SAFETY: live window of this thread.
                 unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };

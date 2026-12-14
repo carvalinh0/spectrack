@@ -35,7 +35,7 @@ use spectrack_platform::{
     App, Event, Frame, FramesStatus, GpuReader, Hotkey, Image, KernelReader, Key, PresentMon,
     SystemReader, SystemReport,
 };
-use spectrack_render::{Fonts, Opacity};
+use spectrack_render::{Fonts, Opacity, overlay_size};
 use spectrack_ui::{Action, Input, Menu, Screen};
 
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
@@ -86,6 +86,8 @@ fn main() -> std::io::Result<()> {
         menu: None,
         theme: Theme::default(),
         fonts: Fonts::embedded(),
+        overlay_fonts: Fonts::embedded(),
+        overlay_height: overlay_size(100).0,
         frames,
         gpus,
         system,
@@ -103,7 +105,12 @@ struct Spectrack {
     /// `None` while the menu is closed.
     menu: Option<Menu>,
     theme: Theme,
+    /// The menu's font: its cells are where clicks land, so it keeps one size.
     fonts: Fonts,
+    /// The overlay's font, at the size of the overlay scale.
+    overlay_fonts: Fonts,
+    /// The height `overlay_fonts` was built for.
+    overlay_height: u32,
     frames: Frames,
     gpus: GpuReader,
     system: SystemReader,
@@ -119,6 +126,11 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
+        let (height, zoom) = overlay_size(self.settings.overlay_scale);
+        if height != self.overlay_height {
+            self.overlay_fonts = Fonts::terminus(height);
+            self.overlay_height = height;
+        }
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -137,9 +149,12 @@ impl App for Spectrack {
             graphs: settings.graph_alpha(),
         };
         Frame {
-            overlay: (!self.hidden)
-                .then(|| self.image(&overlay, settings.window_alpha(theme), opacity)),
-            menu: menu.map(|menu| self.image(&menu, MENU_ALPHA, Opacity::FULL)),
+            overlay: (!self.hidden).then(|| {
+                let alpha = settings.window_alpha(theme);
+                self.image(&overlay, &self.overlay_fonts, alpha, opacity)
+            }),
+            overlay_zoom: zoom,
+            menu: menu.map(|menu| self.image(&menu, &self.fonts, MENU_ALPHA, Opacity::FULL)),
         }
     }
 
@@ -258,13 +273,13 @@ impl Spectrack {
         )
     }
 
-    fn image(&self, screen: &Screen, alpha: u8, opacity: Opacity) -> Image {
+    fn image(&self, screen: &Screen, fonts: &Fonts, alpha: u8, opacity: Opacity) -> Image {
         let background = self.theme.background;
         let background = [background.0, background.1, background.2, alpha];
         let canvas = spectrack_render::draw(
             &screen.buffer,
             &screen.primitives,
-            &self.fonts,
+            fonts,
             background,
             opacity,
         );
