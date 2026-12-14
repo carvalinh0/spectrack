@@ -26,7 +26,7 @@ Passo 4a na branch local `feat/step-4a-frames` (sem push até o app estar inteir
 | Anti-cheat | Nada é injetado nem lido do processo do jogo, então o comportamento é o mesmo com ou sem anti-cheat |
 | Interface | Janela gráfica própria: ratatui monta a grade de caracteres, nosso backend desenha com fonte pixelada |
 | Fonte | Padrão: Terminus Bold embutida. Opções na aba Geral: Terminus normal embutida ou uma fonte monoespaçada instalada no Windows (rasterizada no app com `fontdue`, sai suavizada). Decisão de 2026-12-13 |
-| Sensores | Driver PawnIO para os sensores de CPU, memória e placa-mãe. Ao iniciar, o app verifica o que consegue ler; o que não dá fica desabilitado nas configurações, marcado "não suportado" ou com o acesso que falta. Opção "sempre iniciar como administrador" na aba Geral (decisão de 2026-12-13) |
+| Sensores | Driver PawnIO para os sensores de CPU, memória e placa-mãe. O app só roda como administrador: pede o UAC ao abrir e, se a pessoa recusar, avisa e fecha (decisão de 2026-12-14, que substitui a opção "sempre iniciar como administrador" de 2026-12-13). Ao iniciar, verifica o que consegue ler; o que não dá (driver PawnIO ausente, hardware sem o sensor) fica desabilitado nas configurações, marcado "não suportado" ou com o que falta |
 | Padrão na tela | FPS, tempo de quadro com gráfico, 1% e 0,1% low, uso e temperatura de CPU e GPU, RAM, VRAM |
 | Detecção | Automática (3D em tela cheia, Steam/Epic) + lista; dá para marcar "não é jogo" |
 | Atalhos | F10 configurações, F9 ocultar; ambos configuráveis |
@@ -104,7 +104,7 @@ Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas d
 **CPU**
 | Métrica | Fonte | Acesso | Situação |
 |---|---|---|---|
-| Temperatura do pacote (Tctl/Tdie) | PawnIO, módulos AMD e Intel | P | ✓ (suporte do 9800X3D a confirmar) |
+| Temperatura do pacote (Tctl/Tdie) | PawnIO, módulos AMD e Intel | P | ✓ (9800X3D confirmado em 2026-12-14) |
 | Temperatura por núcleo | Intel: MSR de cada núcleo. AMD: o oficial é por CCD; por núcleo só pela tabela do SMU, não documentada | P | Intel ✓; AMD por CCD ✓, por núcleo ? |
 | Temperaturas de SoC e controlador de memória | AMD: tabela do SMU; Intel: sensores DTS | P | AMD ?; Intel ✓ |
 | Uso total e por thread | Windows | U | ✓ |
@@ -186,7 +186,7 @@ Todos entram na mesma versão.
 4. **Sensores e FPS**, em partes, primeiro o seu hardware (ver "Catálogo de métricas"):
    - 4a. Quadros e latência por ETW.
    - 4b. GPU NVIDIA (NVML) e contadores de GPU do Windows. O NVML vem da cópia do driver em System32 e é lido numa thread própria (uma amostra leva ~40 ms, pela vazão PCIe); os contadores nomeiam a GPU pelo LUID do adaptador, ligado ao endereço PCI que o NVML dá.
-   - 4c. CPU e memória: Windows e PawnIO AMD.
+   - 4c. CPU e memória: Windows e PawnIO AMD. Lidos numa thread própria: contadores "Processor Information" do Windows, o módulo oficial `AMDFamily17.bin` ao lado do executável (fora do repositório; vai no instalador com o aviso da LGPL), com o mutex `Global\Access_PCI` em volta das leituras SMN, e a lista de processos do sistema para a RAM do jogo.
    - 4d. Kernel, disco, rede, SMART, placa-mãe (Super I/O), pentes (SMBus), bateria, contadores à escolha, ponte HWiNFO e AIDA64.
    - 4e. Chamadas não documentadas (NVAPI da NVIDIA, tabela do SMU da AMD), só com a sua aprovação.
    - 4f. CPU Intel, ADLX e IGCL, não testados em hardware real.
@@ -202,7 +202,7 @@ Todos entram na mesma versão.
 
 ## Riscos
 - Tela cheia exclusiva (comum em jogos antigos) cobre a janela por cima, e o jogo pode minimizar quando o menu (F10) pega o foco; nesses jogos, usar janela sem borda.
-- Suporte do PawnIO ao 9800X3D precisa ser confirmado no passo 4.
+- O PawnIO lê o 9800X3D (confirmado em 2026-12-14). Os endereços dos CCDs dos outros Ryzen vêm da tabela do driver `k10temp` do Linux, sem teste em hardware real.
 - Chamadas não documentadas (NVAPI, tabela do SMU) podem quebrar com um driver ou uma BIOS nova, e a NVIDIA já tirou sensores de séries novas.
 - SMBus: escrever no endereço errado pode corromper o SPD dos pentes; o Spectrack só lê, e só endereços conhecidos.
 - Cada provedor ETW de kernel ligado custa CPU; medir o custo do próprio Spectrack no passo 4.
