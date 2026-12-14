@@ -64,25 +64,38 @@ impl Fonts {
     /// Chinese is GNU Unifont 16x16 (SIL OFL 1.1), cut down by
     /// `examples/unifont_subset.rs` to the characters of the locale files.
     pub fn embedded() -> Self {
-        Self::terminus(REFERENCE_HEIGHT)
+        Self::terminus(REFERENCE_HEIGHT, true)
     }
 
     /// The grid font `height` pixels tall, one of `TERMINUS_HEIGHTS`, with
     /// a small font in the same proportion as 16 is to 22; any other height
-    /// gets the reference size. Only the sizes asked for are read.
-    pub fn terminus(height: u32) -> Self {
-        let (regular, small) = match height {
-            28 => (
+    /// gets the reference size. Bold, or Terminus normal: same cells, thinner
+    /// strokes. Only the sizes asked for are read.
+    pub fn terminus(height: u32, bold: bool) -> Self {
+        let (regular, small) = match (height, bold) {
+            (28, true) => (
                 include_str!("../assets/terminus/ter-u28b.bdf"),
                 include_str!("../assets/terminus/ter-u20b.bdf"),
             ),
-            32 => (
+            (28, false) => (
+                include_str!("../assets/terminus/ter-u28n.bdf"),
+                include_str!("../assets/terminus/ter-u20n.bdf"),
+            ),
+            (32, true) => (
                 include_str!("../assets/terminus/ter-u32b.bdf"),
                 include_str!("../assets/terminus/ter-u24b.bdf"),
             ),
-            _ => (
+            (32, false) => (
+                include_str!("../assets/terminus/ter-u32n.bdf"),
+                include_str!("../assets/terminus/ter-u24n.bdf"),
+            ),
+            (_, true) => (
                 include_str!("../assets/terminus/ter-u22b.bdf"),
                 include_str!("../assets/terminus/ter-u16b.bdf"),
+            ),
+            (_, false) => (
+                include_str!("../assets/terminus/ter-u22n.bdf"),
+                include_str!("../assets/terminus/ter-u16n.bdf"),
             ),
         };
         Self {
@@ -625,8 +638,11 @@ mod tests {
             include_str!("../../core/locales/zh-TW.json"),
         );
         let needed: String = locales.chars().filter(|ch| !ch.is_whitespace()).collect();
-        for height in TERMINUS_HEIGHTS {
-            let fonts = Fonts::terminus(height);
+        for (height, bold) in TERMINUS_HEIGHTS
+            .into_iter()
+            .flat_map(|h| [(h, true), (h, false)])
+        {
+            let fonts = Fonts::terminus(height, bold);
             for font in [&fonts.regular, &fonts.small] {
                 for ch in needed.chars().chain("0123456789°—[]_".chars()) {
                     let font = if fonts.is_wide(ch) { &fonts.cjk } else { font };
@@ -639,9 +655,25 @@ mod tests {
     }
 
     #[test]
+    fn terminus_normal_is_the_same_size_with_thinner_strokes() {
+        let lit = |font: &Font| -> u32 { font.glyph('M').iter().map(|row| row.count_ones()).sum() };
+        for height in TERMINUS_HEIGHTS {
+            let (bold, normal) = (
+                Fonts::terminus(height, true),
+                Fonts::terminus(height, false),
+            );
+            assert_eq!(normal.cell_width(), bold.cell_width());
+            assert_eq!(normal.cell_height(), bold.cell_height());
+            assert_eq!(normal.small.height(), bold.small.height());
+            assert!(lit(&normal.regular) < lit(&bold.regular), "{height}");
+            assert!(lit(&normal.small) < lit(&bold.small), "{height}");
+        }
+    }
+
+    #[test]
     fn larger_sizes_grow_the_cells_lines_and_bars_alike() {
         let sizes = |height| {
-            let fonts = Fonts::terminus(height);
+            let fonts = Fonts::terminus(height, true);
             let cell = (fonts.cell_width(), fonts.cell_height());
             let pixels = (fonts.line_strip(), fonts.bar_width(), fonts.bar_gap());
             (cell, fonts.small.height(), pixels)
@@ -655,7 +687,7 @@ mod tests {
 
     #[test]
     fn chinese_doubles_once_the_cells_fit_it() {
-        let fonts = Fonts::terminus(32);
+        let fonts = Fonts::terminus(32, true);
         let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
         buffer.set_string(0, 0, "设", ratatui_core::style::Style::new().fg(RED));
         let canvas = draw(&buffer, &[], &fonts, BG, Opacity::FULL);

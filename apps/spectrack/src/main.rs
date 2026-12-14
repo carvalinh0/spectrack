@@ -33,7 +33,7 @@ use spectrack_core::memory;
 use spectrack_core::playback::Playback;
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
-use spectrack_core::settings::{Settings, Shortcut};
+use spectrack_core::settings::{FontChoice, Settings, Shortcut};
 use spectrack_core::smu;
 use spectrack_core::tcp;
 use spectrack_core::theme::Theme;
@@ -88,8 +88,8 @@ fn main() -> std::io::Result<()> {
         theme: Theme::default(),
         fonts: Fonts::embedded(),
         overlay_fonts: Fonts::embedded(),
-        overlay_height: overlay_size(100).0,
-        menu_height: overlay_size(100).0,
+        overlay_font: (overlay_size(100).0, FontChoice::default()),
+        menu_font: (overlay_size(100).0, FontChoice::default()),
         frames,
         gpus,
         system,
@@ -138,12 +138,12 @@ struct Spectrack {
     /// The menu's font, at the size of the menu scale; its cells are where
     /// clicks land.
     fonts: Fonts,
-    /// The height `fonts` was built for.
-    menu_height: u32,
+    /// The height and font `fonts` was built for.
+    menu_font: (u32, FontChoice),
     /// The overlay's font, at the size of the overlay scale.
     overlay_fonts: Fonts,
-    /// The height `overlay_fonts` was built for.
-    overlay_height: u32,
+    /// The height and font `overlay_fonts` was built for.
+    overlay_font: (u32, FontChoice),
     frames: Frames,
     gpus: GpuReader,
     system: SystemReader,
@@ -164,14 +164,16 @@ struct Spectrack {
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
         let (height, zoom) = overlay_size(self.settings.overlay_scale);
-        if height != self.overlay_height {
-            self.overlay_fonts = Fonts::terminus(height);
-            self.overlay_height = height;
+        let wanted = (height, self.settings.font.clone());
+        if wanted != self.overlay_font {
+            self.overlay_fonts = fonts(&wanted);
+            self.overlay_font = wanted;
         }
         let (menu_height, menu_zoom) = overlay_size(self.settings.menu_scale);
-        if menu_height != self.menu_height {
-            self.fonts = Fonts::terminus(menu_height);
-            self.menu_height = menu_height;
+        let wanted = (menu_height, self.settings.font.clone());
+        if wanted != self.menu_font {
+            self.fonts = fonts(&wanted);
+            self.menu_font = wanted;
         }
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
@@ -654,6 +656,12 @@ fn gpu_readings(gpus: &GpuReader, game: Option<u32>) -> (Vec<Reading>, Vec<(Comp
         names.push((component, gpu::display_name(&device.sample.name)));
     }
     (readings, names)
+}
+
+/// The fonts for a grid font `height` pixels tall. An installed font is
+/// drawn with Terminus Bold until installed fonts can be read.
+fn fonts((height, font): &(u32, FontChoice)) -> Fonts {
+    Fonts::terminus(*height, *font != FontChoice::TerminusNormal)
 }
 
 fn hotkey(shortcut: Shortcut) -> Hotkey {

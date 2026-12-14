@@ -93,6 +93,17 @@ pub enum Anchor {
 
 pub const ANCHORS: [Anchor; 2] = [Anchor::Window, Anchor::Monitor];
 
+/// The grid font of the overlay and the menu. Terminus Bold is the weight
+/// measured on `infos.png`; a monospaced font installed on Windows is kept by
+/// its family name (decision of 2026-12-13).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FontChoice {
+    #[default]
+    TerminusBold,
+    TerminusNormal,
+    Installed(String),
+}
+
 /// The three profiles the app starts with are named in the user's language
 /// until renamed.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -129,6 +140,8 @@ pub enum Setting {
     MenuKey,
     HideKey,
     Anchor,
+    Theme,
+    Font,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
@@ -182,6 +195,9 @@ pub struct Settings {
     /// Windows' context-menu key.
     pub hide_key: Shortcut,
     pub anchor: Anchor,
+    /// The name of an imported theme; `None` is the built-in one.
+    pub theme: Option<String>,
+    pub font: FontChoice,
     /// What the overlay shows now. While a profile is in use, changes here
     /// are that profile's, and `save_profile` copies them into it.
     pub layout: Layout,
@@ -212,6 +228,8 @@ impl Default for Settings {
                 function: 10,
             },
             anchor: ANCHORS[0],
+            theme: None,
+            font: FontChoice::default(),
             layout: Layout::default(),
             profiles: vec![
                 Profile {
@@ -276,6 +294,9 @@ impl Settings {
             Setting::MenuKey => self.menu_key = step_key(self.menu_key, self.hide_key, forward),
             Setting::HideKey => self.hide_key = step_key(self.hide_key, self.menu_key, forward),
             Setting::Anchor => self.anchor = step(&ANCHORS, self.anchor, forward),
+            // Without the lists the menu has, only the built-in choices.
+            Setting::Theme => self.step_theme(&[], forward),
+            Setting::Font => self.step_font(&[], forward),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
             Setting::Graph { block, item } => {
                 let item = self.item(block, item);
@@ -294,6 +315,25 @@ impl Settings {
                 block.title = step(&TITLES, block.title, forward);
             }
         }
+    }
+
+    /// The built-in theme, then the `imported` ones by name, wrapping.
+    pub fn step_theme(&mut self, imported: &[String], forward: bool) {
+        let choices: Vec<Option<String>> = [None]
+            .into_iter()
+            .chain(imported.iter().cloned().map(Some))
+            .collect();
+        self.theme = step(&choices, self.theme.clone(), forward);
+    }
+
+    /// Both Terminus weights, then the `installed` fonts, wrapping; a saved
+    /// font that is no longer installed starts again from the first.
+    pub fn step_font(&mut self, installed: &[String], forward: bool) {
+        let choices: Vec<FontChoice> = [FontChoice::TerminusBold, FontChoice::TerminusNormal]
+            .into_iter()
+            .chain(installed.iter().cloned().map(FontChoice::Installed))
+            .collect();
+        self.font = step(&choices, self.font.clone(), forward);
     }
 
     /// Swaps the block with its neighbour above or below, staying put at the
@@ -461,19 +501,51 @@ fn step_key(key: Shortcut, other: Shortcut, forward: bool) -> Shortcut {
     }
 }
 
-fn step<T: Copy + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
+fn step<T: Clone + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
     let len = choices.len();
     let index = match choices.iter().position(|c| *c == current) {
         None => 0,
         Some(i) if forward => (i + 1) % len,
         Some(i) => (i + len - 1) % len,
     };
-    choices[index]
+    choices[index].clone()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_font_steps_through_both_terminus_weights_then_the_installed_fonts() {
+        let installed = ["Cascadia Mono".to_string(), "Consolas".to_string()];
+        let mut settings = Settings::default();
+        assert_eq!(settings.font, FontChoice::TerminusBold);
+        settings.step_font(&installed, true);
+        assert_eq!(settings.font, FontChoice::TerminusNormal);
+        settings.step_font(&installed, true);
+        assert_eq!(settings.font, FontChoice::Installed("Cascadia Mono".into()));
+        settings.step_font(&installed, false);
+        settings.step_font(&installed, false);
+        settings.step_font(&installed, false);
+        assert_eq!(settings.font, FontChoice::Installed("Consolas".into()));
+        // A saved font no longer installed starts again from the first.
+        settings.font = FontChoice::Installed("Gone".into());
+        settings.step_font(&installed, true);
+        assert_eq!(settings.font, FontChoice::TerminusBold);
+    }
+
+    #[test]
+    fn the_theme_steps_from_the_built_in_one_through_the_imported_ones() {
+        let imported = ["Night".to_string()];
+        let mut settings = Settings::default();
+        assert_eq!(settings.theme, None);
+        settings.step_theme(&imported, true);
+        assert_eq!(settings.theme.as_deref(), Some("Night"));
+        settings.step_theme(&imported, true);
+        assert_eq!(settings.theme, None);
+        settings.step(Setting::Theme, true);
+        assert_eq!(settings.theme, None);
+    }
 
     #[test]
     fn keys_cycle_through_f1_to_f12_and_never_take_each_other() {
