@@ -16,6 +16,7 @@ mod gpu_reader;
 mod kernel_trace;
 mod layered_window;
 mod locale;
+mod nvapi;
 mod nvml;
 mod overlay;
 mod pawnio;

@@ -1,7 +1,8 @@
 //! Prints what the system thread reads, raw and decoded, to check it
 //! against other tools and to record raw values for `core`'s tests. PawnIO
 //! needs administrator rights and `AMDFamily17.bin`, `LpcIO.bin` and
-//! `SmbusPIIX4.bin` beside this example's executable:
+//! `SmbusPIIX4.bin` beside this example's executable; the GPUs, NVML and
+//! NVAPI, need neither:
 //! `cargo run -p spectrack-platform --example sensors`.
 
 use spectrack_core::battery;
@@ -9,10 +10,11 @@ use spectrack_core::board;
 use spectrack_core::cpu::{self, CpuInput};
 use spectrack_core::dimm;
 use spectrack_core::disk;
+use spectrack_core::gpu::{self, GpuInput};
 use spectrack_core::memory;
 use spectrack_core::reading::{Component, Kind, Reading};
 use spectrack_core::windows;
-use spectrack_platform::SystemReader;
+use spectrack_platform::{GpuReader, SystemReader};
 use std::time::Duration;
 
 /// Reads to take before printing; rates and power need two of them.
@@ -62,6 +64,20 @@ fn main() {
     let (charges, devices) = battery::readings(&report.batteries);
     println!("{devices:?}");
     print(charges);
+    for device in &GpuReader::start().report().devices {
+        let sample = &device.sample;
+        println!(
+            "NVAPI raw: {:?} {:?}",
+            sample.thermal_sensors, sample.core_microvolts
+        );
+        let input = GpuInput {
+            sample,
+            counters: None,
+            luid: None,
+            game: None,
+        };
+        print(gpu::readings(Component::first(Kind::Gpu), &input));
+    }
 }
 
 fn print(readings: Vec<Reading>) {

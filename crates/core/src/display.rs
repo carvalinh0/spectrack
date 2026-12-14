@@ -98,9 +98,12 @@ pub(crate) const KERNEL_ITEMS: [Metric; 4] = [
 ];
 
 /// GPU metrics newer than `infos.png`, hidden at first, in the menu's order.
-pub(crate) const GPU_EXTRAS: [Metric; 26] = [
+pub(crate) const GPU_EXTRAS: [Metric; 29] = [
     Metric::CoreClock,
     Metric::MemoryClock,
+    Metric::Hotspot,
+    Metric::MemoryJunction,
+    Metric::CoreVoltage,
     Metric::Power,
     Metric::PowerLimit,
     Metric::Limiters,

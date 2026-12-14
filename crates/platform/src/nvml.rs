@@ -223,6 +223,9 @@ impl Nvml {
                 .collect(),
             limiters: out(f.reasons, device).map(Limiters::from_nvml),
             ecc_errors: ecc(f.ecc, device),
+            // From NVAPI, which `gpu_reader` adds.
+            thermal_sensors: Vec::new(),
+            core_microvolts: None,
         }
     }
 }
