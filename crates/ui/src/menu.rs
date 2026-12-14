@@ -15,7 +15,7 @@ use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
 use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Component, Kind, Metric, Snapshot, Support};
-use spectrack_core::settings::{Setting, Settings};
+use spectrack_core::settings::{Setting, Settings, ShowOverlay};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
 use std::ops::Range;
@@ -65,6 +65,9 @@ impl Tab {
                 Row::Setting(Setting::OverlayScale),
                 Row::Setting(Setting::MenuScale),
                 Row::Setting(Setting::Lows),
+                Row::Setting(Setting::MenuKey),
+                Row::Setting(Setting::HideKey),
+                Row::Setting(Setting::ShowOverlay),
             ],
             // Every block ends with its [ + ], and the list with the [ + ] that
             // makes a category (2026-12-13).
@@ -769,6 +772,9 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::GraphOpacity => "setting.graph_opacity",
         Setting::OverlayScale => "setting.overlay_scale",
         Setting::MenuScale => "setting.menu_scale",
+        Setting::MenuKey => "setting.menu_key",
+        Setting::HideKey => "setting.hide_key",
+        Setting::ShowOverlay => "setting.show_overlay",
         Setting::Lows => "setting.lows",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
@@ -973,6 +979,9 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::GraphOpacity => "setting.graph_opacity.description",
         Setting::OverlayScale => "setting.overlay_scale.description",
         Setting::MenuScale => "setting.menu_scale.description",
+        Setting::MenuKey => "setting.menu_key.description",
+        Setting::HideKey => "setting.hide_key.description",
+        Setting::ShowOverlay => "setting.show_overlay.description",
         Setting::Lows => "setting.lows.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
@@ -1038,6 +1047,12 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
         Setting::GraphOpacity => return format!("{}%", settings.graph_opacity),
         Setting::OverlayScale => return format!("{}%", settings.overlay_scale),
         Setting::MenuScale => return format!("{}%", settings.menu_scale),
+        Setting::MenuKey => return settings.menu_key.name(),
+        Setting::HideKey => return settings.hide_key.name(),
+        Setting::ShowOverlay => match settings.show_overlay {
+            ShowOverlay::InGames => "value.in_games".to_string(),
+            ShowOverlay::Always => "value.always".to_string(),
+        },
         Setting::Lows => match settings.lows {
             Lows::Percentile => "lows.percentile".to_string(),
             Lows::AverageOfWorst => "lows.average_of_worst".to_string(),
@@ -1202,10 +1217,10 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
-        press(&mut menu, &mut settings, &[Input::Down; 9]);
-        assert_eq!((menu.tab, menu.row), (0, 7));
+        press(&mut menu, &mut settings, &[Input::Down; 12]);
+        assert_eq!((menu.tab, menu.row), (0, 10));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 7));
+        assert_eq!((menu.tab, menu.row), (0, 10));
         press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
         assert_eq!((menu.tab, menu.row), (1, 0));
         assert_eq!(settings, Settings::default());
@@ -1381,7 +1396,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics"));
-        assert!(row(&screen, 1).ends_with("1/8"));
+        assert!(row(&screen, 1).ends_with("1/11"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));

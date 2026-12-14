@@ -9,7 +9,7 @@ use crate::bridge::{BridgeEntry, BridgeSensor};
 use crate::reading::{Component, Kind, Metric};
 use crate::theme::Rgb;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 /// What is drawn with a value's text, which is always shown.
 pub enum Graph {
     None,
@@ -27,7 +27,7 @@ pub enum Graph {
     StackedBars,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Size {
     Normal,
     /// The regular font at twice its size, as the FPS of `infos.png`.
@@ -35,7 +35,7 @@ pub enum Size {
 }
 
 /// How a block names its component on screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Title {
     /// "CPU", "GPU", "RAM".
     Short,
@@ -138,7 +138,7 @@ pub(crate) const GPU_EXTRAS: [Metric; 29] = [
     Metric::GameSharedMemory,
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     /// Where the value is read; in a block of one component, that component.
     pub component: Component,
@@ -167,7 +167,7 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     /// `None` for a category the user made, whose items may come from
     /// several components.
@@ -236,7 +236,8 @@ pub fn takes_label(metric: Metric) -> bool {
     )
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Layout {
     pub blocks: Vec<Block>,
     /// Every component found, kept when its block is deleted, so its metrics

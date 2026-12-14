@@ -1,8 +1,24 @@
 //! Appearance only. Defaults are sampled from `infos.png` (overlay) and
 //! `configurações.png` (menu) at the repository root, the approved references.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Saved as `#RRGGBB`, the form typed in the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl TryFrom<String> for Rgb {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        Self::from_hex(&text).ok_or_else(|| format!("not a #RRGGBB color: {text}"))
+    }
+}
+
+impl From<Rgb> for String {
+    fn from(rgb: Rgb) -> Self {
+        rgb.hex()
+    }
+}
 
 impl Rgb {
     /// `#RRGGBB` or `RRGGBB`, in either case; anything else is `None`.
