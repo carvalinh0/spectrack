@@ -20,8 +20,9 @@ use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
 use std::ops::Range;
 
-/// Fits the Portuguese footer, the longest line, with a margin.
-const WIDTH: u16 = 74;
+/// Leaves the value column 50 cells, enough for most device names HWiNFO
+/// gives, and fits the Portuguese footer and descriptions with a margin.
+const WIDTH: u16 = 90;
 const ROWS_TOP: u16 = 2;
 /// Rows shown at once: the Statistics tab of `Layout::default` (four block
 /// headers and twelve metrics) fits whole; longer lists scroll. The menu
@@ -34,7 +35,10 @@ const DESCRIPTION_Y: u16 = ROWS_TOP + MAX_ROWS + 1;
 const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
 const HEIGHT: u16 = FOOTER_Y + 1;
 const LABEL_X: u16 = 2;
-const VALUE_X: u16 = 32;
+/// A name of up to 37 columns fits before its value: 350 of the 358 sensor
+/// names HWiNFO 8.60 gave in Portuguese on the Ryzen 7 9800X3D and RTX 4070
+/// SUPER machine (2026-12-14). At 32, 51 of them were cut.
+const VALUE_X: u16 = 40;
 /// Columns a row's label may take, leaving a space before its value. Our
 /// own names are tested to fit; a sensor named by HWiNFO or AIDA64 may not,
 /// and is cut here rather than left showing past a shorter value.
@@ -1952,7 +1956,7 @@ mod tests {
         settings.layout.add_bridged(&[BridgeSensor {
             key: "hwinfo:e0002000:0:02000005".into(),
             group: "GPU".into(),
-            label: "GPU Memory Junction Temperature (Hot Spot)".into(),
+            label: "Limite de desempenho - Tensão máxima de operação".into(),
             value: 70.0,
             unit: "°C".into(),
         }]);
@@ -1965,11 +1969,10 @@ mod tests {
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
         let offered = row(&screen, menu.selected_y());
-        assert_eq!(&offered[VALUE_X.into()..], "GPU", "{offered}");
-        assert_eq!(
-            &offered[LABEL_X.into()..VALUE_X.into()],
-            "GPU Memory Junction Temperatu ",
-            "{offered}"
-        );
+        let cut: String = "Limite de desempenho - Tensão máxima de operação"
+            .chars()
+            .take(LABEL_WIDTH.into())
+            .collect();
+        assert_eq!(offered.trim_start(), format!("{cut} GPU"));
     }
 }
