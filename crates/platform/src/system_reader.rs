@@ -1,12 +1,15 @@
-//! The CPU and memory are read on their own thread: walking the process
+//! The CPU, memory and disks are read on their own thread: walking the process
 //! list and reading an MSR on every hardware thread take a few
-//! milliseconds, and pinning to each thread must not move the drawing.
+//! milliseconds, pinning to each thread must not move the drawing, and a
+//! drive may take its time to answer.
 
 use crate::amd_sensors::AmdSensors;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
+use crate::disks::Disk;
 use crate::system_memory::memory_sample;
 use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
+use spectrack_core::disk::DiskSample;
 use spectrack_core::memory::MemorySample;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -23,6 +26,8 @@ pub struct SystemReport {
     pub sensors: Sensors,
     /// `None` where Windows did not answer.
     pub memory: Option<MemorySample>,
+    /// Every disk Windows numbers, in its order.
+    pub disks: Vec<DiskSample>,
 }
 
 impl Default for SystemReport {
@@ -32,6 +37,7 @@ impl Default for SystemReport {
             counters: None,
             sensors: Sensors::Missing(spectrack_core::reading::Support::Unsupported),
             memory: None,
+            disks: Vec::new(),
         }
     }
 }
@@ -76,6 +82,7 @@ fn read(wanted: &Receiver<()>, reports: &Sender<SystemReport>) {
     let cpu = cpu_id();
     let amd = AmdSensors::open(&cpu);
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
+    let disks = Disk::all();
     let mut previous: Option<(AmdRegisters, Instant)> = None;
     loop {
         let sensors = match &amd {
@@ -104,6 +111,7 @@ fn read(wanted: &Receiver<()>, reports: &Sender<SystemReport>) {
             counters,
             sensors,
             memory: memory_sample(),
+            disks: disks.iter().map(Disk::read).collect(),
         };
         if reports.send(report).is_err() || wanted.recv().is_err() {
             return;

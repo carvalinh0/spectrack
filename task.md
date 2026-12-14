@@ -130,7 +130,7 @@ Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas d
 | Latência de DPC e ISR por driver | ETW de kernel | A | ✓ |
 | Tráfego de rede do jogo (envio e recepção) | ETW de kernel | A | ✓ |
 | Ping, jitter e perda do jogo | `GetPerTcpConnectionEStats` | A | ~ só conexões TCP. A maioria dos jogos online usa UDP, e o ping por UDP não dá para medir sem capturar pacotes: ✗ |
-| Temperatura de SSD e HD (SMART, NVMe) | `IOCTL_STORAGE_QUERY_PROPERTY` | A | ✓ |
+| Temperatura de SSD e HD (SMART, NVMe) | `IOCTL_STORAGE_QUERY_PROPERTY`: o log SMART do NVMe e, nos demais, a temperatura que o driver dá | U | ✓ (os dois NVMe daqui confirmados em 2026-12-14; o Kingston SFYRS1000G só responde pelo log do NVMe) |
 | Placa-mãe: VRM, chipset, bomba, ventoinhas do gabinete, sensores externos | chips Super I/O (Nuvoton, ITE) pelo PawnIO | P | ✓ leitura; o nome de cada sensor depende da placa: ? |
 | Bateria de mouse e headset sem fio | Bluetooth LE, serviço de bateria padrão (WinRT) | U | ~ só Bluetooth LE padrão; receptores próprios (Logitech, Razer etc.) usam protocolo de cada fabricante: ✗ |
 | Contadores do Windows à escolha (como o PerfCounter) | PDH | U | ✓ |

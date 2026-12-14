@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod cpu;
+pub mod disk;
 pub mod display;
 pub mod format;
 pub mod frames;

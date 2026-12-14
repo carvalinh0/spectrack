@@ -320,6 +320,7 @@ impl Default for Layout {
                 items.extend(MEMORY_EXTRAS.map(|metric| text(c, metric)));
                 items
             }),
+            block(Kind::Disk, &|c| vec![text(c, Metric::Temperature)]),
             block(Kind::Program, &|c| {
                 vec![
                     text(c, Metric::Executable),
@@ -358,13 +359,14 @@ mod tests {
                 Kind::Cpu,
                 Kind::Gpu,
                 Kind::Memory,
+                Kind::Disk,
                 Kind::Program,
                 Kind::Spectrack
             ]
         );
         assert_eq!(
             shown.len(),
-            22 + CPU_EXTRAS.len() + GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
+            23 + CPU_EXTRAS.len() + GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
         );
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
@@ -390,6 +392,7 @@ mod tests {
         expected.extend(GPU_EXTRAS);
         expected.extend(MEMORY_EXTRAS);
         expected.extend([
+            Metric::Temperature,
             Metric::Executable,
             Metric::FileVersion,
             Metric::GraphicsApi,
@@ -417,6 +420,7 @@ mod tests {
                 first(Kind::Gpu),
                 second,
                 first(Kind::Memory),
+                first(Kind::Disk),
                 first(Kind::Program),
                 first(Kind::Spectrack)
             ]
@@ -488,7 +492,7 @@ mod tests {
         // The second GPU brings its 3 default items and its extras.
         assert_eq!(
             offered.len(),
-            22 + 3 - 1 + CPU_EXTRAS.len() + 2 * GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
+            23 + 3 - 1 + CPU_EXTRAS.len() + 2 * GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
         );
         assert!(offered.iter().all(|item| item.shown));
         let has = |component, metric| {
