@@ -107,6 +107,13 @@ pub enum Metric {
     /// System memory the program in focus uses as video memory, in GB:
     /// what no longer fit in VRAM.
     GameSharedMemory,
+    /// Each CCD's temperature, as `Value::List`; one die per CCD.
+    CcdTemperature,
+    /// Memory promised to processes over what RAM and the paging file can
+    /// hold, in GB, as `Value::Ratio`.
+    CommitCharge,
+    /// Memory committed to the program in focus alone, in GB.
+    GameMemory,
 }
 
 #[derive(Clone, Debug, PartialEq)]

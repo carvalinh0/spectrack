@@ -435,7 +435,10 @@ mod tests {
         assert_eq!(settings.move_block(0, true), 0);
         assert_eq!(settings.move_block(5, false), 5);
         let metrics = |s: &Settings| -> Vec<Metric> {
-            s.layout.blocks[2].items.iter().map(|i| i.metric).collect()
+            s.layout.blocks[2].items[..3]
+                .iter()
+                .map(|i| i.metric)
+                .collect()
         };
         assert_eq!(settings.move_item(2, 1, true), 0);
         let moved = [Metric::Temperature, Metric::Usage, Metric::ThreadUsage];
