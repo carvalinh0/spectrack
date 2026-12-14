@@ -48,10 +48,11 @@ pub struct Present {
     pub pc_latency_ms: Option<f32>,
 }
 
-/// FrameType values PresentMon 2.6.1 gives frames that frame generation
-/// made: Intel XeSS-FG, AMD Fluid Motion Frames and AMD FSR frame
-/// generation. NVIDIA DLSS frame generation has no value of its own there.
-const GENERATED: [&str; 3] = ["Intel_XEFG", "AMD_AFMF", "AMD_FSR_FG"];
+/// FrameType texts PresentMon 2.6.1 writes for frames that frame generation
+/// made, as found in its executable next to "Application" and "Unknown"
+/// (its enum names, such as `AMD_AFMF`, never reach the CSV). NVIDIA DLSS
+/// frame generation and AMD FSR frame generation have no text of their own.
+const GENERATED: [&str; 2] = ["Intel XeSS-FG", "AMD AFMF"];
 
 impl Columns {
     /// `None` when a column this reader needs is missing.
@@ -161,9 +162,10 @@ mod tests {
             let line = SHOWN.replace(",Application,", &format!(",{frame_type},"));
             columns.parse(&line).unwrap().generated
         };
-        assert!(typed("AMD_AFMF"));
-        assert!(typed("Intel_XEFG"));
-        assert!(!typed("Repeated"));
+        // The texts PresentMon writes, not the names of its enum.
+        assert!(typed("AMD AFMF"));
+        assert!(typed("Intel XeSS-FG"));
+        assert!(!typed("Unknown"));
         assert!(!typed("Application"));
     }
 
