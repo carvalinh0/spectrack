@@ -84,7 +84,9 @@ enum Line {
         generated: Option<String>,
         frame_time: Option<(String, Rgb)>,
     },
-    Graph(Vec<f32>, Rgb, GraphStyle),
+    /// One or more series over the same area, on the scale of the largest
+    /// value of any of them.
+    Graph(Vec<(Vec<f32>, Rgb)>, GraphStyle),
     /// Per-thread usage as text, `THREADS_PER_ROW` to a row, with a usage fill
     /// in the second color behind each cell when there is one.
     Grid(Vec<f32>, Rgb, Option<Rgb>),
@@ -120,15 +122,10 @@ impl Line {
                 }
                 primitives.extend(draw_fps(buffer, y, text_y, fps, *large, generated, theme));
             }
-            Line::Graph(heights, rgb, style) => primitives.push(Primitive::Graph {
-                area: Rect::new(0, y, WIDTH, self.height()),
-                heights: match style {
-                    GraphStyle::Bars | GraphStyle::Line => graph_heights(heights),
-                    GraphStyle::Columns => heights.clone(),
-                },
-                color: color(*rgb),
-                style: *style,
-            }),
+            Line::Graph(series, style) => {
+                let area = Rect::new(0, y, WIDTH, self.height());
+                primitives.extend(draw_graphs(area, series, *style));
+            }
             Line::Grid(values, rgb, fill) => {
                 primitives.extend(draw_grid(buffer, y, values, (*rgb, *fill), theme))
             }
@@ -350,7 +347,7 @@ fn add_graph(
         Graph::Bars | Graph::Line => {
             lines.extend(row.take().map(Line::Row));
             let style = graph_style(graph);
-            lines.push(Line::Graph(reading.history.clone(), accent, style));
+            lines.push(Line::Graph(vec![(reading.history.clone(), accent)], style));
         }
     }
 }
@@ -366,7 +363,7 @@ fn thread_line(item: &Item, reading: &Reading, theme: &Theme) -> Line {
     match item.graph {
         Graph::Bars => {
             let fractions = values.iter().map(|value| value / 100.0).collect();
-            Line::Graph(fractions, accent, GraphStyle::Columns)
+            Line::Graph(vec![(fractions, accent)], GraphStyle::Columns)
         }
         Graph::StackedBars => Line::Grid(values, rgb, Some(accent)),
         _ => Line::Grid(values, rgb, None),
@@ -444,7 +441,13 @@ fn frame_lines(shown: &[(&Item, &Reading)], theme: &Theme, texts: &Texts) -> Vec
         find(Metric::FrameTime).filter(|(item, _)| matches!(item.graph, Graph::Bars | Graph::Line))
     {
         let style = graph_style(item.graph);
-        lines.push(Line::Graph(reading.history.clone(), theme.graph, style));
+        // Generated frames as a second series (experimental, 2026-12-14),
+        // while frame generation's fps is shown.
+        let generated = find(Metric::FrameGeneration)
+            .map(|(_, reading)| (reading.history.clone(), theme.frame_generation))
+            .filter(|(history, _)| !history.is_empty());
+        let series = std::iter::once((reading.history.clone(), theme.graph)).chain(generated);
+        lines.push(Line::Graph(series.collect(), style));
     }
     for (item, reading) in shown {
         let own = own_label(reading.component, item.metric, texts);
@@ -766,8 +769,28 @@ fn put_right(buffer: &mut Buffer, end: u16, y: u16, text: &str, rgb: Rgb) {
 }
 
 /// Each value as a fraction of the largest, so spikes reach the top.
-fn graph_heights(values: &[f32]) -> Vec<f32> {
-    let largest = values.iter().copied().fold(0.0, f32::max);
+/// Columns are already fractions; other styles are scaled to the largest
+/// value of any series, so a second series compares with the first.
+fn draw_graphs(area: Rect, series: &[(Vec<f32>, Rgb)], style: GraphStyle) -> Vec<Primitive> {
+    let largest = series
+        .iter()
+        .flat_map(|(values, _)| values.iter().copied())
+        .fold(0.0, f32::max);
+    series
+        .iter()
+        .map(|(values, rgb)| Primitive::Graph {
+            area,
+            heights: match style {
+                GraphStyle::Bars | GraphStyle::Line => graph_heights(values, largest),
+                GraphStyle::Columns => values.clone(),
+            },
+            color: color(*rgb),
+            style,
+        })
+        .collect()
+}
+
+fn graph_heights(values: &[f32], largest: f32) -> Vec<f32> {
     if largest <= 0.0 {
         return Vec::new();
     }
@@ -1149,6 +1172,31 @@ mod tests {
             (7, &vec![0.5, 1.0], color(theme.cpu), GraphStyle::Line)
         );
         assert!(row(&screen, 9).starts_with("GPU"));
+    }
+
+    #[test]
+    fn generated_frames_draw_a_second_graph_on_the_same_scale() {
+        let theme = Theme::default();
+        let mut snapshot = sample();
+        snapshot.readings[1].history = vec![5.0, 10.0];
+        let screen = screen(&snapshot);
+        let graphs: Vec<(Rect, &Vec<f32>, Color)> = screen
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Graph {
+                    area,
+                    heights,
+                    color,
+                    ..
+                } => Some((*area, heights, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(graphs[0].1, &vec![0.5, 1.0, 0.75]);
+        assert_eq!(graphs[1].0, graphs[0].0);
+        assert_eq!(graphs[1].1, &vec![0.25, 0.5]);
+        assert_eq!(graphs[1].2, color(theme.frame_generation));
     }
 
     /// Eleven threads, so two-digit numbers show up.

@@ -82,6 +82,24 @@ impl Capture {
             .get(&process_id)
             .map_or_else(Vec::new, |process| process.game.latest(count))
     }
+
+    /// The newest `count` generated frames of a process, oldest first, each
+    /// as the time since the frame shown before it, for the frame-time
+    /// graph's second line.
+    pub fn latest_generated(&self, process_id: u32, count: usize) -> Vec<f32> {
+        let Some(process) = self.processes.get(&process_id) else {
+            return Vec::new();
+        };
+        let shown = &process.shown;
+        let mut times: Vec<f32> = shown
+            .iter()
+            .zip(shown.iter().skip(1))
+            .filter(|(_, frame)| frame.generated)
+            .map(|(before, frame)| (frame.time_ms - before.time_ms) as f32)
+            .collect();
+        times.drain(..times.len().saturating_sub(count));
+        times
+    }
 }
 
 impl ProcessFrames {
@@ -261,6 +279,19 @@ mod tests {
         assert_eq!(summary.frames.fps, Some(62.5));
         assert_eq!(summary.displayed_fps, Some(125.0));
         assert_eq!(summary.pc_latency_ms, Some(25.0));
+    }
+
+    #[test]
+    fn generated_frame_times_are_the_gaps_before_each_generated_frame() {
+        let mut capture = Capture::default();
+        for (i, time) in [0.0, 10.0, 13.0, 20.0, 26.0, 30.0].into_iter().enumerate() {
+            let mut frame = present(1, time, 5.0);
+            frame.generated = i % 2 == 1;
+            capture.push(frame);
+        }
+        assert_eq!(capture.latest_generated(1, 5), vec![10.0, 7.0, 4.0]);
+        assert_eq!(capture.latest_generated(1, 2), vec![7.0, 4.0]);
+        assert_eq!(capture.latest_generated(2, 2), Vec::<f32>::new());
     }
 
     #[test]
