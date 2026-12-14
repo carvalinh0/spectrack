@@ -1,12 +1,17 @@
-//! Prints what the CPU, memory and disk thread reads, raw and decoded, to check it
+//! Prints what the system thread reads, raw and decoded, to check it
 //! against other tools and to record raw values for `core`'s tests. PawnIO
-//! needs administrator rights and `AMDFamily17.bin` beside this example's
-//! executable: `cargo run -p spectrack-platform --example sensors`.
+//! needs administrator rights and `AMDFamily17.bin`, `LpcIO.bin` and
+//! `SmbusPIIX4.bin` beside this example's executable:
+//! `cargo run -p spectrack-platform --example sensors`.
 
+use spectrack_core::battery;
+use spectrack_core::board;
 use spectrack_core::cpu::{self, CpuInput};
+use spectrack_core::dimm;
 use spectrack_core::disk;
 use spectrack_core::memory;
 use spectrack_core::reading::{Component, Kind, Reading};
+use spectrack_core::windows;
 use spectrack_platform::SystemReader;
 use std::time::Duration;
 
@@ -41,6 +46,22 @@ fn main() {
         };
         print(disk::readings(component, sample));
     }
+    println!("{:x?}", report.board);
+    let board = report.board.as_ref().map_err(|support| *support);
+    print(board::readings(Component::first(Kind::Board), board));
+    println!("{:x?}", report.dimms);
+    let dimms = report.dimms.as_deref().map_err(|support| *support);
+    print(vec![dimm::reading(ram, dimms)]);
+    print(windows::readings(
+        Component::first(Kind::Windows),
+        report.windows.as_deref(),
+    ));
+    for sensor in &report.bridge {
+        println!("{sensor:?}");
+    }
+    let (charges, devices) = battery::readings(&report.batteries);
+    println!("{devices:?}");
+    print(charges);
 }
 
 fn print(readings: Vec<Reading>) {
