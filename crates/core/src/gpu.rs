@@ -1,4 +1,5 @@
-//! GPU readings from what the driver's library (NVML for NVIDIA) and
+//! GPU readings from what the driver's library (NVML for NVIDIA, ADLX for
+//! AMD, IGCL for Intel; the last two not checked on real hardware) and
 //! Windows' GPU performance counters report. The platform reads the raw
 //! values; this only converts them, so it is tested with recorded ones.
 
@@ -34,8 +35,11 @@ pub struct GpuSample {
     /// NVAPI's undocumented thermal sensors in 1/256 °C, as read; which
     /// one is what depends on the GPU's series (`nvapi_temperatures`).
     pub thermal_sensors: Vec<i32>,
-    /// NVAPI's undocumented core voltage rail.
+    /// NVAPI's undocumented core voltage rail; ADLX gives it too.
     pub core_microvolts: Option<u64>,
+    /// The hotspot when the driver's library gives it in °C (ADLX), so no
+    /// NVAPI sensor has to be mapped.
+    pub hotspot_c: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,6 +157,59 @@ const ENGINES: [(Engine, Metric, Metric); 5] = [
 /// for Gen 3 to 5, FLIT for Gen 6), per the PCI-SIG specifications.
 const LANE_GB_S: [f64; 6] = [0.25, 0.5, 0.985, 1.969, 3.938, 7.563];
 
+/// What Intel's IGCL counts up between reads, in its own units: a
+/// timestamp, the energy the GPU used and the time it was busy, all from
+/// some start. Not checked on real hardware.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IgclCounters {
+    pub seconds: Option<f64>,
+    pub energy_joules: Option<f64>,
+    pub busy_seconds: Option<f64>,
+}
+
+/// One IGCL telemetry value: a union of 8 bytes whose type comes apart,
+/// as `ctl_data_type_t` numbers it (signed and unsigned 8 to 64 bits, then
+/// float and double). Unsupported, text and unknown types give nothing.
+pub fn igcl_value(supported: bool, data_type: u32, raw: u64) -> Option<f64> {
+    if !supported {
+        return None;
+    }
+    let value = match data_type {
+        0 => f64::from(raw as u8 as i8),
+        1 => f64::from(raw as u8),
+        2 => f64::from(raw as u16 as i16),
+        3 => f64::from(raw as u16),
+        4 => f64::from(raw as u32 as i32),
+        5 => f64::from(raw as u32),
+        6 => raw as i64 as f64,
+        7 => raw as f64,
+        8 => f64::from(f32::from_bits(raw as u32)),
+        9 => f64::from_bits(raw),
+        _ => return None,
+    };
+    Some(value)
+}
+
+/// Power in mW and usage in percent between two reads: each counter's
+/// delta over the timestamp's, as `igcl_api.h` documents. A counter that
+/// went back gives nothing.
+pub fn igcl_rates(before: &IgclCounters, now: &IgclCounters) -> (Option<u32>, Option<u32>) {
+    let elapsed = now
+        .seconds
+        .zip(before.seconds)
+        .map(|(now, before)| now - before)
+        .filter(|&seconds| seconds > 0.0);
+    let rate = |now: Option<f64>, before: Option<f64>| {
+        Some((now? - before?) / elapsed?).filter(|&rate| rate >= 0.0)
+    };
+    let watts = rate(now.energy_joules, before.energy_joules);
+    let busy = rate(now.busy_seconds, before.busy_seconds);
+    (
+        watts.map(|w| (w * 1000.0).round() as u32),
+        busy.map(|b| (b * 100.0).round().min(100.0) as u32),
+    )
+}
+
 /// The name to show; NVML prefixes every GeForce with the maker.
 pub fn display_name(name: &str) -> String {
     name.strip_prefix("NVIDIA ").unwrap_or(name).to_string()
@@ -203,7 +260,8 @@ fn list(component: Component, metric: Metric, values: &[u32]) -> Reading {
 
 fn device_readings(component: Component, s: &GpuSample, game_gb: Option<f32>) -> Vec<Reading> {
     let n = |metric, value: Option<u32>| number(component, metric, value.map(f64::from));
-    let (hotspot, junction) = nvapi_temperatures(&s.name, &s.thermal_sensors);
+    let (nvapi_hotspot, junction) = nvapi_temperatures(&s.name, &s.thermal_sensors);
+    let hotspot = s.hotspot_c.or(nvapi_hotspot);
     let memory = s
         .memory_used_bytes
         .zip(s.memory_total_bytes)
@@ -455,6 +513,7 @@ mod tests {
             // Recorded on the RTX 4070 SUPER at idle, 2026-12-14.
             thermal_sensors: vec![12967, 15592, 14352, 13944, 13800, 15592, 13312, 14848],
             core_microvolts: Some(925_000),
+            hotspot_c: None,
         }
     }
 
@@ -552,6 +611,63 @@ mod tests {
         assert_eq!(number_of(&r, Metric::Hotspot), 60.906_25);
         assert_eq!(number_of(&r, Metric::MemoryJunction), 58.0);
         assert!((number_of(&r, Metric::CoreVoltage) - 0.925).abs() < 1e-6);
+    }
+
+    #[test]
+    fn igcl_power_and_usage_come_from_counter_deltas() {
+        let before = IgclCounters {
+            seconds: Some(10.0),
+            energy_joules: Some(100.0),
+            busy_seconds: Some(2.0),
+        };
+        let now = IgclCounters {
+            seconds: Some(10.5),
+            energy_joules: Some(150.0),
+            busy_seconds: Some(2.25),
+        };
+        assert_eq!(igcl_rates(&before, &now), (Some(100_000), Some(50)));
+        // A counter that went back, such as after a driver reset, and a
+        // repeated timestamp give nothing.
+        let reset = IgclCounters {
+            energy_joules: Some(1.0),
+            ..now
+        };
+        assert_eq!(igcl_rates(&before, &reset), (None, Some(50)));
+        assert_eq!(igcl_rates(&now, &now), (None, None));
+    }
+
+    #[test]
+    fn igcl_values_follow_their_data_type() {
+        assert_eq!(igcl_value(true, 9, 61.5f64.to_bits()), Some(61.5));
+        assert_eq!(igcl_value(true, 8, u64::from(2.5f32.to_bits())), Some(2.5));
+        assert_eq!(igcl_value(true, 5, 0xFFFF_FFFF_0000_0BB8), Some(3000.0));
+        assert_eq!(igcl_value(true, 4, 0xFFFF_FFFF), Some(-1.0));
+        assert_eq!(igcl_value(true, 1, 0x1FF), Some(255.0));
+        assert_eq!(igcl_value(false, 9, 61.5f64.to_bits()), None);
+        // Text and unknown types are not numbers.
+        assert_eq!(igcl_value(true, 10, 0), None);
+    }
+
+    /// ADLX gives the hotspot in °C itself; not checked on real hardware.
+    #[test]
+    fn a_library_hotspot_needs_no_nvapi_sensors() {
+        let s = GpuSample {
+            name: "AMD Radeon RX 7800 XT".into(),
+            hotspot_c: Some(71.5),
+            thermal_sensors: Vec::new(),
+            ..sample()
+        };
+        let r = readings(
+            GPU,
+            &GpuInput {
+                sample: &s,
+                counters: None,
+                luid: None,
+                game: None,
+            },
+        );
+        assert_eq!(number_of(&r, Metric::Hotspot), 71.5);
+        assert_eq!(value_of(&r, Metric::MemoryJunction), None);
     }
 
     #[test]
