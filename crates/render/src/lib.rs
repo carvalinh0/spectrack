@@ -105,6 +105,23 @@ impl Fonts {
         }
     }
 
+    /// A font installed on Windows, from its file, at `height` pixels, with
+    /// a small font paired as Terminus pairs its sizes, so hints keep the
+    /// same proportion whatever font the user picks. `None` when the file
+    /// is not a font `fontdue` reads.
+    pub fn installed(bytes: &[u8], height: u32) -> Option<Self> {
+        let small = match height {
+            28 => 20,
+            32 => 24,
+            _ => 16,
+        };
+        Some(Self {
+            regular: Font::from_ttf(bytes, height)?,
+            small: Font::from_ttf(bytes, small)?,
+            cjk: Font::from_bdf(include_str!("../assets/unifont/unifont-subset.bdf")),
+        })
+    }
+
     /// `pixels` at the reference size, grown with the grid font and rounded.
     fn grown(&self, pixels: u32) -> u32 {
         (pixels * self.regular.height() + REFERENCE_HEIGHT / 2) / REFERENCE_HEIGHT
@@ -670,6 +687,19 @@ mod tests {
             assert!(lit(&normal.regular) < lit(&bold.regular), "{height}");
             assert!(lit(&normal.small) < lit(&bold.small), "{height}");
         }
+    }
+
+    #[test]
+    fn an_installed_font_gets_a_small_size_as_terminus_pairs_them() {
+        // Consolas ships with every Windows.
+        let bytes = std::fs::read(r"C:\Windows\Fonts\consola.ttf").expect("Consolas");
+        for (height, small) in [(22, 16), (28, 20), (32, 24)] {
+            let fonts = Fonts::installed(&bytes, height).unwrap();
+            assert_eq!(fonts.regular.height(), height);
+            assert_eq!(fonts.small.height(), small);
+            assert_eq!(fonts.cjk.height(), 16);
+        }
+        assert!(Fonts::installed(b"not a font", 22).is_none());
     }
 
     #[test]
