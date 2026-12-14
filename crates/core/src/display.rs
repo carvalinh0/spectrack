@@ -60,6 +60,13 @@ pub const COLORS: [(&str, Rgb); 7] = [
     ("white", Rgb(0xE6, 0xE9, 0xEA)),
 ];
 
+/// CPU metrics newer than `infos.png`, hidden at first, in the menu's order.
+pub(crate) const CPU_EXTRAS: [Metric; 3] =
+    [Metric::CoreClock, Metric::Power, Metric::CcdTemperature];
+
+/// The same for system memory.
+pub(crate) const MEMORY_EXTRAS: [Metric; 2] = [Metric::CommitCharge, Metric::GameMemory];
+
 /// GPU metrics newer than `infos.png`, hidden at first, in the menu's order.
 pub(crate) const GPU_EXTRAS: [Metric; 26] = [
     Metric::CoreClock,
@@ -143,6 +150,7 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
         ],
         Metric::FrameTime | Metric::Temperature => &[Graph::None, Graph::Bars, Graph::Line],
         Metric::ThreadUsage => &[Graph::None, Graph::Bars, Graph::StackedBars],
+        Metric::CommitCharge => &[Graph::None, Graph::UsageLine, Graph::UsageFill],
         metric if PERCENT.contains(&metric) => &[Graph::None, Graph::UsageLine, Graph::UsageFill],
         _ => &[Graph::None],
     }
@@ -297,13 +305,21 @@ impl Default for Layout {
                     text(c, Metric::DroppedFrames),
                 ]
             }),
-            block(Kind::Cpu, &|c| vec![usage(c), temperature(c), threads(c)]),
+            block(Kind::Cpu, &|c| {
+                let mut items = vec![usage(c), temperature(c), threads(c)];
+                items.extend(CPU_EXTRAS.map(|metric| text(c, metric)));
+                items
+            }),
             block(Kind::Gpu, &|c| {
                 let mut items = vec![usage(c), temperature(c), memory(c)];
                 items.extend(GPU_EXTRAS.map(|metric| text(c, metric)));
                 items
             }),
-            block(Kind::Memory, &|c| vec![memory(c)]),
+            block(Kind::Memory, &|c| {
+                let mut items = vec![memory(c)];
+                items.extend(MEMORY_EXTRAS.map(|metric| text(c, metric)));
+                items
+            }),
             block(Kind::Program, &|c| {
                 vec![
                     text(c, Metric::Executable),
@@ -346,7 +362,10 @@ mod tests {
                 Kind::Spectrack
             ]
         );
-        assert_eq!(shown.len(), 22 + GPU_EXTRAS.len());
+        assert_eq!(
+            shown.len(),
+            22 + CPU_EXTRAS.len() + GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
+        );
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
@@ -367,7 +386,9 @@ mod tests {
             Metric::DroppedFrames,
             Metric::ThreadUsage,
         ];
+        expected.extend(CPU_EXTRAS);
         expected.extend(GPU_EXTRAS);
+        expected.extend(MEMORY_EXTRAS);
         expected.extend([
             Metric::Executable,
             Metric::FileVersion,
@@ -465,7 +486,10 @@ mod tests {
         layout.blocks.retain(|b| b.component.is_none());
         let offered = layout.addable(0);
         // The second GPU brings its 3 default items and its extras.
-        assert_eq!(offered.len(), 22 + 3 - 1 + 2 * GPU_EXTRAS.len());
+        assert_eq!(
+            offered.len(),
+            22 + 3 - 1 + CPU_EXTRAS.len() + 2 * GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
+        );
         assert!(offered.iter().all(|item| item.shown));
         let has = |component, metric| {
             offered

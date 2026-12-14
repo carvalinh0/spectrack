@@ -509,6 +509,9 @@ fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str
         (Kind::Program, Metric::Executable) => Some(texts.get("overlay.executable")),
         (Kind::Program, Metric::FileVersion) => Some(texts.get("overlay.version")),
         (Kind::Program, Metric::GraphicsApi) => Some(texts.get("overlay.api")),
+        (_, Metric::CcdTemperature) => Some(texts.get("overlay.ccd")),
+        (_, Metric::CommitCharge) => Some(texts.get("overlay.commit")),
+        (_, Metric::GameMemory) => Some(texts.get("overlay.game_ram")),
         (_, metric) => gpu_label_key(metric).map(|key| texts.get(key)),
     }
 }
@@ -581,7 +584,8 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
         (Metric::BusThroughput, _) => {
             Slots::Wide(with_unit(format::whole(number(reading)), " MB/s"))
         }
-        (Metric::GameSharedMemory, _) => {
+        (Metric::CcdTemperature, value) => Slots::Wide(each(value, "", " °C")),
+        (Metric::GameSharedMemory | Metric::GameMemory, _) => {
             Slots::Wide(with_unit(format::one_decimal(number(reading)), " GB"))
         }
         (Metric::FanSpeed, value) => Slots::Wide(each(value, "%", "")),

@@ -4,11 +4,13 @@
 #![forbid(unsafe_code)]
 
 pub mod capture;
+pub mod cpu;
 pub mod display;
 pub mod format;
 pub mod frames;
 pub mod gpu;
 pub mod i18n;
+pub mod memory;
 pub mod presentmon;
 pub mod reading;
 pub mod settings;
