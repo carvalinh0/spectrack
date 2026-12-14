@@ -10,6 +10,8 @@ spectrack-core = { path = "../core" }
 windows-sys = { version = "0.101", features = [
     "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

@@ -3,6 +3,7 @@
 //! deterministic and testable with plain data.
 #![forbid(unsafe_code)]
 
+pub mod battery;
 pub mod board;
 pub mod bridge;
 pub mod capture;

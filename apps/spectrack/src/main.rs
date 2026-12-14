@@ -7,12 +7,13 @@
 //! PawnIO's AMDFamily17 module, read on another thread with the disks'
 //! temperatures from Windows' storage queries, the game's TCP statistics,
 //! a fixed set of Windows' own counters and the sensors HWiNFO or AIDA64
-//! share.
+//! share, and the charge of Bluetooth mice and headsets.
 //! A kernel trace of our own gives the game's disk, network and page-fault
 //! activity and the longest DPC and interrupt. F10 opens the
 //! settings menu. Until the tray icon (step 5), closing the console ends the
 //! program.
 
+use spectrack_core::battery;
 use spectrack_core::board;
 use spectrack_core::bridge;
 use spectrack_core::capture::{Capture, ProcessSummary};
@@ -398,7 +399,7 @@ fn snapshot(
 
 /// The game's page faults, each disk, the network, the kernel's
 /// routines, the motherboard, the memory modules and Windows' own
-/// counters; `game` is the program in focus.
+/// counters and Bluetooth charges; `game` is the program in focus.
 fn system_readings(
     report: &SystemReport,
     trace: kernel::Input,
@@ -439,6 +440,9 @@ fn system_readings(
         Component::first(Kind::Windows),
         report.windows.as_deref(),
     ));
+    let (charges, devices) = battery::readings(&report.batteries);
+    readings.extend(charges);
+    names.extend(devices);
     (readings, names)
 }
 

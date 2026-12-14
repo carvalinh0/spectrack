@@ -19,6 +19,8 @@ pub enum Kind {
     Board,
     /// A fixed set of Windows' own performance counters.
     Windows,
+    /// A wireless device that reports its charge over Bluetooth.
+    Battery,
     /// A sensor HWiNFO or AIDA64 reads; `index` is its place in
     /// `Layout::bridge`.
     Bridge,
@@ -168,6 +170,8 @@ pub enum Metric {
     /// Memory cached on the standby lists, in GB: what the system can
     /// hand to a game without paging.
     StandbyMemory,
+    /// A wireless device's charge, in percent.
+    Battery,
     /// What a bridged sensor shows, with the unit its source gives, as
     /// `Value::Text`.
     Bridge,
