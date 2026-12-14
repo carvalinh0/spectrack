@@ -10,7 +10,7 @@
 //! share, and the charge of Bluetooth mice and headsets.
 //! A kernel trace of our own gives the game's disk, network and page-fault
 //! activity and the longest DPC and interrupt. The menu key (F10 by default)
-//! opens the settings menu and the hide key (Ctrl+F10) hides the overlay;
+//! opens the settings menu and the hide key (F9 by default) hides the overlay;
 //! the settings are saved in `%APPDATA%\Spectrack\config.json`. There is no
 //! console: the tray icon opens the menu and ends the program.
 

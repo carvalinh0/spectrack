@@ -1854,7 +1854,7 @@ mod tests {
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
-        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide  Ctrl+F10 hide overlay"));
+        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide  F9 hide overlay"));
         let selection = color(theme.selection);
         assert_eq!(screen.buffer[(0, 2)].bg, selection);
         assert_ne!(screen.buffer[(0, 3)].bg, selection);
@@ -1866,7 +1866,7 @@ mod tests {
         settings.step(Setting::MenuKey, false);
         settings.step(Setting::HideKey, true);
         let screen = screen_of(&Menu::default(), &settings, &readable());
-        assert!(row(&screen, FOOTER_Y).ends_with("F9 hide  Ctrl+F11 hide overlay"));
+        assert!(row(&screen, FOOTER_Y).ends_with("F8 hide  F10 hide overlay"));
     }
 
     #[test]
