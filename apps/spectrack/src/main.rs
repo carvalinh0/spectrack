@@ -274,8 +274,9 @@ impl App for Spectrack {
                 return true;
             }
             Event::MenuKey => {
-                self.menu = match self.menu {
-                    Some(_) => {
+                self.menu = match &mut self.menu {
+                    Some(menu) => {
+                        menu.cancel(&mut self.settings);
                         self.save();
                         None
                     }
@@ -291,7 +292,7 @@ impl App for Spectrack {
                 Some(input) => input,
                 None => return self.paste(),
             },
-            Event::Char(ch) if self.fonts.can_draw(ch) => Input::Char(ch),
+            Event::Char(ch) if self.can_type(ch) => Input::Char(ch),
             Event::Char(_) => return false,
             Event::Click { x, y } => {
                 let (column, row) = self.cell_at(x, y);
@@ -370,10 +371,20 @@ impl Spectrack {
             return false;
         };
         let line = text.lines().next().unwrap_or_default();
-        for ch in line.chars().filter(|&ch| self.fonts.can_draw(ch)) {
+        let any = menu.takes_any_character(&self.settings);
+        for ch in line.chars().filter(|&ch| any || self.fonts.can_draw(ch)) {
             menu.handle(Input::Char(ch), &mut self.settings, &self.snapshot, &texts);
         }
         true
+    }
+
+    /// A character the fonts draw, or any in a theme's path.
+    fn can_type(&self, ch: char) -> bool {
+        let any = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.takes_any_character(&self.settings));
+        any || self.fonts.can_draw(ch)
     }
 
     /// The monospaced fonts installed, looked up once: a font installed

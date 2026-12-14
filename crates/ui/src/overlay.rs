@@ -120,7 +120,7 @@ impl Line {
             } => {
                 let text_y = y + self.height() - 1;
                 if let Some((text, rgb)) = frame_time {
-                    put_right(buffer, WIDTH, text_y, text, *rgb);
+                    put_right(buffer, 0, WIDTH, text_y, text, *rgb);
                 }
                 primitives.extend(draw_fps(buffer, y, text_y, fps, *large, generated, theme));
             }
@@ -170,13 +170,18 @@ fn draw_fps(
     })
 }
 
+/// A value wider than the room after the label, or after the middle value,
+/// is cut at its end rather than written over them: PresentMon's "Hardware
+/// Composed: Independent Flip" is wider than the overlay.
 fn draw_row(buffer: &mut Buffer, y: u16, row: &Row, theme: &Theme) -> Vec<Primitive> {
     put(buffer, 0, y, &row.label, theme.text);
+    let mut start = width(&row.label) + 1;
     if let Some((text, rgb)) = &row.middle {
-        put_right(buffer, MIDDLE_END, y, text, *rgb);
+        put_right(buffer, start, MIDDLE_END, y, text, *rgb);
+        start = MIDDLE_END + 1;
     }
     if let Some((text, rgb)) = &row.right {
-        put_right(buffer, WIDTH, y, text, *rgb);
+        put_right(buffer, start, WIDTH, y, text, *rgb);
     }
     let area = Rect::new(0, y, WIDTH, 1);
     let fill = row
@@ -402,7 +407,7 @@ fn draw_grid(
         let row = y + (index / THREADS_PER_ROW) as u16;
         put(buffer, x + 1, row, &format!("{index:>2}"), theme.text);
         let text = with_unit(format::whole(Some(*value)), "%");
-        put_right(buffer, x + GRID_CELL, row, &text, rgb);
+        put_right(buffer, x, x + GRID_CELL, row, &text, rgb);
         fills.extend(fill.map(|accent| Primitive::Fill {
             area: Rect::new(x + 1, row, GRID_CELL - 1, 1),
             segments: vec![(value / 100.0, color(accent))],
@@ -806,8 +811,12 @@ fn put(buffer: &mut Buffer, x: u16, y: u16, text: &str, rgb: Rgb) {
     buffer.set_string(x, y, text, Style::new().fg(color(rgb)));
 }
 
-fn put_right(buffer: &mut Buffer, end: u16, y: u16, text: &str, rgb: Rgb) {
-    put(buffer, end.saturating_sub(width(text)), y, text, rgb);
+/// `text` ending at `end`, cut to start no earlier than `start`.
+fn put_right(buffer: &mut Buffer, start: u16, end: u16, y: u16, text: &str, rgb: Rgb) {
+    let room = end.saturating_sub(start);
+    let shown = width(text).min(room);
+    let style = Style::new().fg(color(rgb));
+    buffer.set_stringn(end - shown, y, text, usize::from(shown), style);
 }
 
 /// Each value as a fraction of the largest, so spikes reach the top.
@@ -892,6 +901,31 @@ mod tests {
                 ratio(Kind::Memory, 14.2, 31.9, None),
             ],
         }
+    }
+
+    #[test]
+    fn a_value_too_wide_for_its_row_is_cut_after_the_label() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, 1));
+        let rgb = Rgb(1, 2, 3);
+        let row = Row {
+            label: "mode".into(),
+            middle: None,
+            right: Some(("Hardware Composed: Independent Flip".into(), rgb)),
+            bar: None,
+            fill: None,
+        };
+        draw_row(&mut buffer, 0, &row, &Theme::default());
+        let text: String = (0..WIDTH).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert_eq!(text, "mode Hardware Composed: Indepe");
+        let row = Row {
+            middle: Some(("99%".into(), rgb)),
+            right: Some(("a-very-long-driver.sys".into(), rgb)),
+            ..row
+        };
+        let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, 1));
+        draw_row(&mut buffer, 0, &row, &Theme::default());
+        let text: String = (0..WIDTH).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert_eq!(text, "mode             99% a-very-lo");
     }
 
     fn screen_of(snapshot: &Snapshot, layout: &Layout) -> Screen {

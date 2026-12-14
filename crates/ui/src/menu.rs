@@ -392,6 +392,24 @@ impl Menu {
         self.theme = theme;
     }
 
+    /// While a theme's path or link is typed, a character the fonts cannot
+    /// draw is still taken: a Chinese user's folders have Chinese names,
+    /// which the embedded Unifont subset does not hold.
+    pub fn takes_any_character(&self, settings: &Settings) -> bool {
+        self.editing.is_some() && self.selected(settings) == Row::Edit(Field::ImportTheme)
+    }
+
+    /// Undoes a choice still open, as when the menu closes by its key in the
+    /// middle of one, so a previewed value is not saved. A move of the
+    /// overlay made meanwhile is the user's and stays.
+    pub fn cancel(&mut self, settings: &mut Settings) {
+        if let Some(before) = self.choosing.take() {
+            let position = settings.overlay_position;
+            *settings = *before;
+            settings.overlay_position = position;
+        }
+    }
+
     /// Up and Down move between rows, Left and Right between tabs, both
     /// stopping at the ends; Enter acts on the selected row and Esc goes back
     /// one level. A click selects a tab or a row, and a click on the selected
@@ -688,9 +706,7 @@ impl Menu {
             Input::Left => false,
             Input::Right => true,
             Input::Escape => {
-                if let Some(before) = self.choosing.take() {
-                    *settings = *before;
-                }
+                self.cancel(settings);
                 return true;
             }
             Input::Click { column, row } if row == self.selected_y() => {
@@ -728,9 +744,10 @@ impl Menu {
         match self.selected(settings) {
             Row::Copy(info) => return Action::Copy(info_copy(info, layout, snapshot, texts)),
             Row::Setting(_) => self.choosing = Some(Box::new(settings.clone())),
-            row @ Row::Open(target) => {
-                let readable = support(row, layout, snapshot) == Support::Yes;
-                if readable && !page_rows(target, settings).is_empty() {
+            // Also an item this machine cannot read: its page is the only
+            // way to delete it on its own.
+            Row::Open(target) => {
+                if !page_rows(target, settings).is_empty() {
                     self.search.clear();
                     self.page = Some(Page {
                         target,
@@ -2034,6 +2051,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_theme_path_takes_characters_the_fonts_cannot_draw() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &OPEN_PERSONALIZATION);
+        press(&mut menu, &mut settings, &[Input::Down; 2]);
+        assert!(!menu.takes_any_character(&settings));
+        press(&mut menu, &mut settings, &[Input::Enter]);
+        assert!(menu.takes_any_character(&settings));
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Escape, Input::Up, Input::Up, Input::Escape],
+        );
+        press(
+            &mut menu,
+            &mut settings,
+            &[
+                Input::Right,
+                Input::Right,
+                Input::Down,
+                Input::Enter,
+                Input::Down,
+                Input::Enter,
+            ],
+        );
+        assert!(menu.editing.is_some());
+        assert!(!menu.takes_any_character(&settings));
+    }
+
+    #[test]
     fn the_profiles_tab_lists_them_and_marks_the_one_in_use() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Right; 2]);
@@ -2274,6 +2320,28 @@ mod tests {
             }],
         );
         assert_eq!(menu.page.map(|p| p.target), Some(Target::Item(1, 0)));
+    }
+
+    #[test]
+    fn a_choice_left_open_is_undone_but_a_move_of_the_overlay_kept() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Down, Input::Enter, Input::Right],
+        );
+        assert_eq!(settings.update_interval_ms, 500);
+        settings.overlay_position.x = 321;
+        menu.cancel(&mut settings);
+        assert_eq!(settings.update_interval_ms, 1000);
+        assert_eq!(settings.overlay_position.x, 321);
+        press(&mut menu, &mut settings, &[Input::Enter, Input::Right]);
+        settings.overlay_position.x = 123;
+        press(&mut menu, &mut settings, &[Input::Escape]);
+        assert_eq!(
+            (settings.update_interval_ms, settings.overlay_position.x),
+            (1000, 123)
+        );
     }
 
     #[test]
@@ -2871,7 +2939,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_metric_says_why_and_opens_nothing() {
+    fn an_unreadable_metric_says_why_and_its_page_still_deletes_it() {
         let mut snapshot = readable();
         let cpu_temperature = snapshot
             .readings
@@ -2884,16 +2952,33 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let mut inputs = vec![Input::Right];
         inputs.extend([Input::Down; CPU_USAGE_ROW + 1]);
-        inputs.push(Input::Enter);
         press_with(&mut menu, &mut settings, &snapshot, &inputs);
-        assert_eq!(menu.page, None);
         let screen = screen_of(&menu, &settings, &snapshot);
         let cpu_temperature = row(&screen, ROWS_TOP + CPU_USAGE_ROW as u16 + 1);
         assert!(cpu_temperature.ends_with("needs administrator and the PawnIO driver"));
         let value_color = screen.buffer[(VALUE_X, ROWS_TOP + CPU_USAGE_ROW as u16 + 1)].fg;
         assert_eq!(value_color, color(Theme::default().text));
         assert!(row(&screen, DESCRIPTION_Y).contains("PawnIO"));
-        press_with(&mut menu, &mut settings, &snapshot, &[Input::Down; 13]);
+        // Without its page an item added from [ + ] that this machine cannot
+        // read could only go with its whole block (review, 2026-12-14).
+        let cpu_temperatures = |settings: &Settings| {
+            let items = settings.layout.blocks.iter().flat_map(|block| &block.items);
+            let cpu = |item: &&Item| item.component.kind == Kind::Cpu;
+            items
+                .filter(cpu)
+                .filter(|item| item.metric == Metric::Temperature)
+                .count()
+        };
+        let before = cpu_temperatures(&settings);
+        press_with(&mut menu, &mut settings, &snapshot, &[Input::Enter]);
+        assert!(matches!(
+            menu.page.map(|page| page.target),
+            Some(Target::Item(..))
+        ));
+        press_with(&mut menu, &mut settings, &snapshot, &[Input::Down; 30]);
+        press_with(&mut menu, &mut settings, &snapshot, &[Input::Enter]);
+        assert_eq!(cpu_temperatures(&settings), before - 1);
+        press_with(&mut menu, &mut settings, &snapshot, &[Input::Down; 12]);
         let screen = screen_of(&menu, &settings, &snapshot);
         assert!(row(&screen, menu.selected_y()).ends_with("not supported"));
     }
