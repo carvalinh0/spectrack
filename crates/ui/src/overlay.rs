@@ -490,6 +490,8 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Gpu => texts.get("overlay.gpu"),
         Kind::Memory => texts.get("overlay.ram"),
         Kind::Disk => texts.get("overlay.disk"),
+        Kind::Network => texts.get("overlay.network"),
+        Kind::Kernel => texts.get("overlay.kernel"),
         Kind::Program => texts.get("overlay.program"),
         Kind::Spectrack => texts.get("overlay.spectrack"),
     }
@@ -513,8 +515,30 @@ fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str
         (_, Metric::CcdTemperature) => Some(texts.get("overlay.ccd")),
         (_, Metric::CommitCharge) => Some(texts.get("overlay.commit")),
         (_, Metric::GameMemory) => Some(texts.get("overlay.game_ram")),
-        (_, metric) => gpu_label_key(metric).map(|key| texts.get(key)),
+        (_, metric) => gpu_label_key(metric)
+            .or_else(|| system_label_key(metric))
+            .map(|key| texts.get(key)),
     }
+}
+
+/// The same for disks, the network and the kernel; a routine's time and
+/// its driver share the row.
+fn system_label_key(metric: Metric) -> Option<&'static str> {
+    let key = match metric {
+        Metric::GameHardFaults => "overlay.hard_faults",
+        Metric::GameDiskRead => "overlay.game_read",
+        Metric::GameDiskWrite => "overlay.game_write",
+        Metric::DiskResponse => "overlay.response",
+        Metric::GameSent => "overlay.game_sent",
+        Metric::GameReceived => "overlay.game_received",
+        Metric::Ping => "overlay.ping",
+        Metric::Jitter => "overlay.jitter",
+        Metric::PacketLoss => "overlay.packet_loss",
+        Metric::DpcLatency | Metric::DpcDriver => "overlay.dpc",
+        Metric::IsrLatency | Metric::IsrDriver => "overlay.isr",
+        _ => return None,
+    };
+    Some(key)
 }
 
 /// Metrics that share a key share a row when they fit, such as the bus
@@ -609,8 +633,34 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
             Some(Value::Text(text)) => text.clone(),
             _ => MISSING.to_string(),
         }),
-        _ => Slots::One(with_unit(format::whole(number(reading)), "%")),
+        _ => system_slots(reading)
+            .unwrap_or_else(|| Slots::One(with_unit(format::whole(number(reading)), "%"))),
     }
+}
+
+fn system_slots(reading: &Reading) -> Option<Slots> {
+    let value = number(reading);
+    let slots = match reading.metric {
+        Metric::GameHardFaults => Slots::Wide(with_unit(format::whole(value), "/s")),
+        Metric::GameDiskRead | Metric::GameDiskWrite => {
+            Slots::Wide(with_unit(format::one_decimal(value), " MB/s"))
+        }
+        Metric::DiskResponse => Slots::Wide(with_unit(format::one_decimal(value), " ms")),
+        Metric::GameSent | Metric::GameReceived => {
+            Slots::Wide(with_unit(format::whole(value), " KB/s"))
+        }
+        Metric::Ping | Metric::Jitter => Slots::Wide(with_unit(format::whole(value), " ms")),
+        Metric::PacketLoss => Slots::Wide(with_unit(format::one_decimal(value), "%")),
+        Metric::DpcLatency | Metric::IsrLatency => {
+            Slots::One(with_unit(format::whole(value), " µs"))
+        }
+        Metric::DpcDriver | Metric::IsrDriver => Slots::Wide(match &reading.value {
+            Some(Value::Text(text)) => text.clone(),
+            _ => MISSING.to_string(),
+        }),
+        _ => return None,
+    };
+    Some(slots)
 }
 
 /// The colored segments of the line under a row or of its fill. For a GPU's
@@ -645,9 +695,9 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         Kind::Cpu => theme.cpu,
         Kind::Gpu => theme.gpu,
         Kind::Memory => theme.ram,
-        // Disks have no accent in `infos.png`; program texts take no line
-        // or graph.
-        Kind::Disk | Kind::Program | Kind::Spectrack => theme.value,
+        // Disks, network and kernel have no accent in `infos.png`; program
+        // texts take no line or graph.
+        Kind::Disk | Kind::Network | Kind::Kernel | Kind::Program | Kind::Spectrack => theme.value,
     }
 }
 
@@ -1201,7 +1251,7 @@ mod tests {
     fn program_info_shows_its_name_then_labeled_text_rows() {
         let snapshot = with_program_info();
         let mut layout = Layout::default();
-        for block in &mut layout.blocks[5..] {
+        for block in &mut layout.blocks[7..] {
             block.items.iter_mut().for_each(|item| item.shown = true);
         }
         let shown = screen_of(&snapshot, &layout);
@@ -1217,7 +1267,7 @@ mod tests {
             assert!(text.starts_with(&format!("{label} ")), "{text}");
             assert!(text.ends_with(&format!(" {value}")), "{text}");
         }
-        layout.blocks[5].title = Title::Name;
+        layout.blocks[7].title = Title::Name;
         assert_eq!(row(&screen_of(&snapshot, &layout), 10), "Cyberpunk 2077");
     }
 

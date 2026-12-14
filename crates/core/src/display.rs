@@ -65,7 +65,32 @@ pub(crate) const CPU_EXTRAS: [Metric; 3] =
     [Metric::CoreClock, Metric::Power, Metric::CcdTemperature];
 
 /// The same for system memory.
-pub(crate) const MEMORY_EXTRAS: [Metric; 2] = [Metric::CommitCharge, Metric::GameMemory];
+pub(crate) const MEMORY_EXTRAS: [Metric; 3] = [
+    Metric::CommitCharge,
+    Metric::GameMemory,
+    Metric::GameHardFaults,
+];
+
+/// Disk, network and kernel metrics, all newer than `infos.png`.
+pub(crate) const DISK_ITEMS: [Metric; 4] = [
+    Metric::Temperature,
+    Metric::GameDiskRead,
+    Metric::GameDiskWrite,
+    Metric::DiskResponse,
+];
+pub(crate) const NETWORK_ITEMS: [Metric; 5] = [
+    Metric::GameSent,
+    Metric::GameReceived,
+    Metric::Ping,
+    Metric::Jitter,
+    Metric::PacketLoss,
+];
+pub(crate) const KERNEL_ITEMS: [Metric; 4] = [
+    Metric::DpcLatency,
+    Metric::DpcDriver,
+    Metric::IsrLatency,
+    Metric::IsrDriver,
+];
 
 /// GPU metrics newer than `infos.png`, hidden at first, in the menu's order.
 pub(crate) const GPU_EXTRAS: [Metric; 26] = [
@@ -157,7 +182,7 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
 }
 
 /// Percentages without history, so only a line or fill can show them.
-const PERCENT: [Metric; 15] = [
+const PERCENT: [Metric; 16] = [
     Metric::MemoryControllerUsage,
     Metric::EncoderUsage,
     Metric::DecoderUsage,
@@ -173,6 +198,7 @@ const PERCENT: [Metric; 15] = [
     Metric::GameEngineCopy,
     Metric::GameEngineDecode,
     Metric::GameEngineEncode,
+    Metric::PacketLoss,
 ];
 
 /// Only the FPS has a large form, as in `infos.png`.
@@ -320,7 +346,9 @@ impl Default for Layout {
                 items.extend(MEMORY_EXTRAS.map(|metric| text(c, metric)));
                 items
             }),
-            block(Kind::Disk, &|c| vec![text(c, Metric::Temperature)]),
+            block(Kind::Disk, &|c| DISK_ITEMS.map(|m| text(c, m)).into()),
+            block(Kind::Network, &|c| NETWORK_ITEMS.map(|m| text(c, m)).into()),
+            block(Kind::Kernel, &|c| KERNEL_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Program, &|c| {
                 vec![
                     text(c, Metric::Executable),
@@ -338,6 +366,14 @@ impl Default for Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Items newer than `infos.png`, hidden at first.
+    const EXTRAS: usize = CPU_EXTRAS.len()
+        + GPU_EXTRAS.len()
+        + MEMORY_EXTRAS.len()
+        + DISK_ITEMS.len()
+        + NETWORK_ITEMS.len()
+        + KERNEL_ITEMS.len();
 
     #[test]
     fn default_shows_the_reference_metrics_once_each() {
@@ -360,14 +396,13 @@ mod tests {
                 Kind::Gpu,
                 Kind::Memory,
                 Kind::Disk,
+                Kind::Network,
+                Kind::Kernel,
                 Kind::Program,
                 Kind::Spectrack
             ]
         );
-        assert_eq!(
-            shown.len(),
-            23 + CPU_EXTRAS.len() + GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
-        );
+        assert_eq!(shown.len(), 22 + EXTRAS);
         for (index, pair) in shown.iter().enumerate() {
             assert!(!shown[index + 1..].contains(pair), "{pair:?} twice");
         }
@@ -391,8 +426,10 @@ mod tests {
         expected.extend(CPU_EXTRAS);
         expected.extend(GPU_EXTRAS);
         expected.extend(MEMORY_EXTRAS);
+        expected.extend(DISK_ITEMS);
+        expected.extend(NETWORK_ITEMS);
+        expected.extend(KERNEL_ITEMS);
         expected.extend([
-            Metric::Temperature,
             Metric::Executable,
             Metric::FileVersion,
             Metric::GraphicsApi,
@@ -421,6 +458,8 @@ mod tests {
                 second,
                 first(Kind::Memory),
                 first(Kind::Disk),
+                first(Kind::Network),
+                first(Kind::Kernel),
                 first(Kind::Program),
                 first(Kind::Spectrack)
             ]
@@ -490,10 +529,7 @@ mod tests {
         layout.blocks.retain(|b| b.component.is_none());
         let offered = layout.addable(0);
         // The second GPU brings its 3 default items and its extras.
-        assert_eq!(
-            offered.len(),
-            23 + 3 - 1 + CPU_EXTRAS.len() + 2 * GPU_EXTRAS.len() + MEMORY_EXTRAS.len()
-        );
+        assert_eq!(offered.len(), 22 + 3 - 1 + EXTRAS + GPU_EXTRAS.len());
         assert!(offered.iter().all(|item| item.shown));
         let has = |component, metric| {
             offered

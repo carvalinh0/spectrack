@@ -1,16 +1,20 @@
 //! The CPU, memory and disks are read on their own thread: walking the process
 //! list and reading an MSR on every hardware thread take a few
 //! milliseconds, pinning to each thread must not move the drawing, and a
-//! drive may take its time to answer.
+//! drive may take its time to answer. Each request names the program in
+//! focus, for its TCP connections.
 
 use crate::amd_sensors::AmdSensors;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
 use crate::disks::Disk;
 use crate::system_memory::memory_sample;
+use crate::tcp_stats::TcpStats;
 use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
 use spectrack_core::disk::DiskSample;
 use spectrack_core::memory::MemorySample;
+use spectrack_core::reading::Support;
+use spectrack_core::tcp::TcpConnection;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -28,6 +32,10 @@ pub struct SystemReport {
     pub memory: Option<MemorySample>,
     /// Every disk Windows numbers, in its order.
     pub disks: Vec<DiskSample>,
+    /// The game's TCP connections now, or why they cannot be read.
+    pub tcp: Result<Vec<TcpConnection>, Support>,
+    /// The same at the report before, for what changed since.
+    pub tcp_before: Vec<TcpConnection>,
 }
 
 impl Default for SystemReport {
@@ -35,15 +43,17 @@ impl Default for SystemReport {
         Self {
             cpu: CpuId::default(),
             counters: None,
-            sensors: Sensors::Missing(spectrack_core::reading::Support::Unsupported),
+            sensors: Sensors::Missing(Support::Unsupported),
             memory: None,
             disks: Vec::new(),
+            tcp: Ok(Vec::new()),
+            tcp_before: Vec::new(),
         }
     }
 }
 
 pub struct SystemReader {
-    requests: Sender<()>,
+    requests: Sender<Option<u32>>,
     reports: Receiver<SystemReport>,
     latest: SystemReport,
 }
@@ -64,13 +74,13 @@ impl SystemReader {
     }
 
     /// Keeps the newest report and asks for the next, so values lag one
-    /// update behind instead of blocking it.
-    pub fn update(&mut self) {
+    /// update behind instead of blocking it. `game` is the program in focus.
+    pub fn update(&mut self, game: Option<u32>) {
         if let Some(report) = self.reports.try_iter().last() {
             self.latest = report;
         }
         // The thread only ends when this reader is dropped.
-        let _ = self.requests.send(());
+        let _ = self.requests.send(game);
     }
 
     pub fn report(&self) -> &SystemReport {
@@ -78,12 +88,13 @@ impl SystemReader {
     }
 }
 
-fn read(wanted: &Receiver<()>, reports: &Sender<SystemReport>) {
+fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let cpu = cpu_id();
     let amd = AmdSensors::open(&cpu);
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
     let disks = Disk::all();
     let mut previous: Option<(AmdRegisters, Instant)> = None;
+    let (mut tcp, mut tcp_before, mut game) = (TcpStats::default(), Vec::new(), None);
     loop {
         let sensors = match &amd {
             Err(support) => Sensors::Missing(*support),
@@ -106,17 +117,23 @@ fn read(wanted: &Receiver<()>, reports: &Sender<SystemReport>) {
                     &frequency,
                 ))
             });
+        let tcp_now = game.map_or(Ok(Vec::new()), |game| tcp.read(game));
         let report = SystemReport {
             cpu: cpu.clone(),
             counters,
             sensors,
             memory: memory_sample(),
             disks: disks.iter().map(Disk::read).collect(),
+            tcp_before: std::mem::replace(&mut tcp_before, tcp_now.clone().unwrap_or_default()),
+            tcp: tcp_now,
         };
-        if reports.send(report).is_err() || wanted.recv().is_err() {
+        if reports.send(report).is_err() {
             return;
         }
+        let Ok(focus) = wanted.recv() else {
+            return;
+        };
         // Requests that came in while reading ask for the same report.
-        wanted.try_iter().count();
+        game = wanted.try_iter().last().unwrap_or(focus);
     }
 }
