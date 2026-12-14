@@ -176,6 +176,93 @@ impl ThemeFile {
     }
 }
 
+/// The largest theme read from a file or downloaded. A theme with every
+/// field is under 1 KiB of JSON; the limit leaves room for formatting and
+/// stops a wrong link from pulling a large file.
+pub const THEME_SIZE_LIMIT: u64 = 64 * 1024;
+
+/// Where a theme to import comes from, as typed or pasted in the menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThemeSource {
+    File(String),
+    /// HTTPS, the only request Spectrack makes (AGENTS.md, Network).
+    Link(String),
+    /// A plain HTTP link, refused.
+    Insecure,
+}
+
+impl ThemeSource {
+    /// Quotes around a path, as Explorer's "Copy as path" adds, are
+    /// dropped. A GitHub file page (`github.com/OWNER/REPO/blob/...`) becomes
+    /// its raw file, since the page itself is HTML. `None` for blank text.
+    pub fn of(text: &str) -> Option<Self> {
+        let text = text.trim().trim_matches('"').trim();
+        let lower = text.to_ascii_lowercase();
+        if text.is_empty() {
+            None
+        } else if lower.starts_with("http://") {
+            Some(Self::Insecure)
+        } else if lower.starts_with("https://") {
+            Some(Self::Link(raw_github(text)))
+        } else {
+            Some(Self::File(text.to_string()))
+        }
+    }
+}
+
+/// The host, port and path (with any query) of an `https://` link, for the
+/// request; the fragment stays in the browser and is dropped.
+pub fn split_https(link: &str) -> Option<(&str, u16, &str)> {
+    let rest = link.strip_prefix("https://")?;
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (authority, path) = rest.find('/').map_or((rest, "/"), |at| rest.split_at(at));
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (authority, 443),
+    };
+    (!host.is_empty()).then_some((host, port, path))
+}
+
+/// The file an imported theme is kept in, from its name, which comes from
+/// outside: characters Windows forbids become `_`, it cannot climb out of
+/// the themes folder, and a device name such as `CON` gets a `_` first.
+pub fn file_stem(name: &str) -> String {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let safe: String = name
+        .chars()
+        .take(64)
+        .map(|ch| match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            ch if ch.is_control() => '_',
+            ch => ch,
+        })
+        .collect();
+    let safe = safe.trim_matches(['.', ' ']);
+    let upper = safe.to_ascii_uppercase();
+    let device = DEVICES.contains(&upper.as_str())
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.ends_with(|ch: char| ch.is_ascii_digit()));
+    match safe {
+        "" => "theme".to_string(),
+        _ if device => format!("_{safe}"),
+        _ => safe.to_string(),
+    }
+}
+
+fn raw_github(link: &str) -> String {
+    let Some(path) = link.strip_prefix("https://github.com/") else {
+        return link.to_string();
+    };
+    let parts: Vec<&str> = path.splitn(4, '/').collect();
+    match parts[..] {
+        [owner, repo, "blob", rest] => {
+            format!("https://raw.githubusercontent.com/{owner}/{repo}/{rest}")
+        }
+        _ => link.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +324,66 @@ mod tests {
         for text in ["", "[1]", r##"{"text": "#010203"}"##, r#"{"version": 0}"#] {
             assert!(ThemeFile::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_typed_source_is_a_file_or_an_https_link() {
+        assert_eq!(
+            ThemeSource::of(" \"C:\\Temas\\noite.json\" "),
+            Some(ThemeSource::File("C:\\Temas\\noite.json".into()))
+        );
+        assert_eq!(
+            ThemeSource::of("https://example.com/t.json"),
+            Some(ThemeSource::Link("https://example.com/t.json".into()))
+        );
+        assert_eq!(
+            ThemeSource::of("HTTP://example.com/t.json"),
+            Some(ThemeSource::Insecure)
+        );
+        assert_eq!(ThemeSource::of("  "), None);
+    }
+
+    #[test]
+    fn an_https_link_splits_into_host_port_and_path() {
+        assert_eq!(
+            split_https("https://raw.githubusercontent.com/a/b/main/t.json?x=1#top"),
+            Some(("raw.githubusercontent.com", 443, "/a/b/main/t.json?x=1"))
+        );
+        assert_eq!(
+            split_https("https://example.com:8443"),
+            Some(("example.com", 8443, "/"))
+        );
+        for link in [
+            "http://example.com/",
+            "https://",
+            "https://:443/",
+            "https://a:x/",
+        ] {
+            assert_eq!(split_https(link), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_theme_name_becomes_a_safe_file_name() {
+        assert_eq!(file_stem("Noite \u{1F319}"), "Noite \u{1F319}");
+        assert_eq!(file_stem("..\\../a:b*c?"), "_.._a_b_c_");
+        assert_eq!(file_stem(" . "), "theme");
+        assert_eq!(file_stem("CON"), "_CON");
+    }
+
+    #[test]
+    fn a_github_page_link_becomes_its_raw_file() {
+        assert_eq!(
+            ThemeSource::of("https://github.com/ana/temas/blob/main/dark/noite.json"),
+            Some(ThemeSource::Link(
+                "https://raw.githubusercontent.com/ana/temas/main/dark/noite.json".into()
+            ))
+        );
+        // Only a file page moves: a repository page stays as it is.
+        assert_eq!(
+            ThemeSource::of("https://github.com/ana/temas"),
+            Some(ThemeSource::Link("https://github.com/ana/temas".into()))
+        );
     }
 
     #[test]
