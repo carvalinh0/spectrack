@@ -47,7 +47,8 @@ window in focus.
 Both keys can be changed in the settings. Arrow keys and Enter, or the mouse,
 move through the menu. Drag the overlay to move it to another corner. A left
 click on the tray icon opens the settings; a right click offers Settings,
-Show or hide overlay, and Exit.
+Show or hide overlay, and Exit. One copy runs at a time: opening Spectrack
+again while it runs says so and leaves the running copy as it is.
 
 The settings tabs:
 
