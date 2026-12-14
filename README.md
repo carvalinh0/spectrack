@@ -5,10 +5,7 @@
 A simple performance monitor for Windows, in the spirit of HWiNFO and MSI
 Afterburner, drawn as a terminal-style overlay on top of your games: FPS,
 frame times with a graph, 1% and 0.1% lows, CPU and GPU load, clocks,
-temperatures and power, RAM and VRAM, and more when you ask for it.
-
-The interface is in English, Portuguese (Brazil) and Chinese (simplified and
-traditional).
+temperatures and power, RAM and VRAM, and more.
 
 ## Nothing runs inside the game
 
@@ -64,28 +61,43 @@ The settings tabs:
   line; "Copy all" also lists what could not be read.
 
 Settings are saved in `%APPDATA%\Spectrack\config.json`. Themes are JSON
-files that only change the look (colors, opacity, scale, borders); import one
+files that only change the look (colors and background opacity); import one
 from a file or an `https://` link. A sensor that does not exist or cannot be
 read shows `—`, never an invented value.
 
-## Hardware
+## Compatibility
+
+### Operating systems
+
+| System | Status |
+| --- | --- |
+| Windows 11, 64-bit (x86-64) | Supported and tested |
+| Windows 10, 64-bit (x86-64) | Supported, not tested (PresentMon and PawnIO need Windows 10 or later) |
+| Windows on ARM, 32-bit Windows | Not supported (no build) |
+| Linux, macOS | Not supported yet: the overlay window, sensors, tray and hotkeys exist only for Windows. A build workflow (`.github/workflows/portable.yml`) is written for them but disabled until those parts are ported |
+
+### Hardware brands
 
 Spectrack has been tested only on an **AMD Ryzen 7 9800X3D** and an **NVIDIA
 GeForce RTX 4070 SUPER**, on Windows 11. Every other source below is written
 from vendor documentation and open-source references, and is **not tested on
-real hardware**: reports are welcome.
+real hardware**: reports are welcome. Hardware without a source shows `—`.
 
-| Hardware | Source | Tested |
-| --- | --- | --- |
-| NVIDIA GPU | NVML, NVAPI, Windows GPU counters | RTX 4070 SUPER |
-| AMD Ryzen CPU | PawnIO `AMDFamily17` and `RyzenSMU` modules | Ryzen 7 9800X3D only; other Ryzen models untested |
-| AMD GPU | ADLX (`amdadlx64.dll` from the driver) | No |
-| Intel GPU | IGCL (`ControlLib.dll` from the driver) | No |
-| Intel CPU | PawnIO `IntelMSR` module | No |
-| Motherboard (ITE Super I/O) | PawnIO `LpcIO` module | Not confirmed |
-| DDR5 memory temperature | PawnIO `SmbusPIIX4` module (AMD chipsets, read only) | Not confirmed |
-| Disks, network, battery, Windows counters | Windows APIs | Windows 11 |
-| HWiNFO and AIDA64 sensors | Their shared memory, when they run | No |
+| Brand and hardware | What is read | Source | Tested |
+| --- | --- | --- | --- |
+| NVIDIA GeForce GPUs | Load, clocks, temperatures, power, fans, VRAM | NVML and NVAPI from the driver, Windows GPU counters | RTX 4070 SUPER |
+| AMD Radeon GPUs | Load, clocks, temperatures, power, fans, VRAM | ADLX (`amdadlx64.dll` from the driver) | No |
+| Intel Arc and integrated GPUs | Load, clocks, temperatures, power (no VRAM used) | IGCL (`ControlLib.dll` from the driver) | No |
+| AMD Ryzen CPUs, Zen to Zen 5 (families 17h to 1Ah) | Package and CCD temperatures, power, clocks | PawnIO `AMDFamily17` and `RyzenSMU` modules | Ryzen 7 9800X3D only |
+| Intel Core CPUs | Package temperature, power, clocks | PawnIO `IntelMSR` module | No |
+| Any CPU | Load and clock per thread | Windows counters | Ryzen 7 9800X3D |
+| Motherboards with an ITE Super I/O chip | Temperatures, fans | PawnIO `LpcIO` module | Not confirmed |
+| DDR5 memory on AMD chipsets | Temperature of each module | PawnIO `SmbusPIIX4` module (read only) | Not confirmed |
+| Disks, network, Bluetooth devices | Disk activity and temperature, ping, jitter and loss, battery charge | Windows APIs | Windows 11 |
+| Anything HWiNFO or AIDA64 reads | Their sensors, while they run | Their shared memory | No |
+
+Frame times work with any GPU and graphics API (Direct3D 9 to 12, Vulkan,
+OpenGL), as PresentMon reads them from Windows.
 
 ## How it works
 
@@ -129,7 +141,8 @@ sha256) and builds the installer with
 
 ## License
 
-Spectrack is licensed under the [GNU General Public License v3.0](LICENSE).
+Spectrack is licensed under the [GNU General Public License](LICENSE), version 3
+or (at your option) any later version (`GPL-3.0-or-later`).
 The installer also carries PresentMon (MIT), the PawnIO modules (LGPL 2.1 or
 later) and the PawnIO setup (GPL 2 or later), unmodified; the fonts embedded in
 the program are under the SIL Open Font License 1.1. See
