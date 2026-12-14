@@ -38,6 +38,8 @@ struct ProcessFrames {
     /// Time of generated frames since the game's last frame: a game frame
     /// lasts until the game's next one, whatever was shown between.
     since_game_ms: f32,
+    /// The game has sent NVIDIA Reflex markers.
+    reflex: bool,
     /// Oldest first, covering `WINDOW_MS`.
     shown: VecDeque<Shown>,
     application: String,
@@ -83,7 +85,8 @@ impl Capture {
 }
 
 impl ProcessFrames {
-    fn push(&mut self, present: Present) {
+    fn push(&mut self, mut present: Present) {
+        present.generated |= self.untimed_by_reflex(&present);
         self.since_game_ms += present.between_presents_ms;
         if !present.generated {
             self.game.push(self.since_game_ms);
@@ -108,6 +111,19 @@ impl ProcessFrames {
         self.application = present.application;
         self.runtime = present.runtime;
         self.present_mode = present.present_mode;
+    }
+
+    /// An estimate for NVIDIA DLSS frame generation, which PresentMon 2.6.1
+    /// does not mark in FrameType: DLSS FG always runs with Reflex, whose
+    /// markers come with each frame the game simulated, so a frame shown
+    /// without them in a game that sends them was generated. Not checked
+    /// against a recording (user ruling, 2026-12-14); a dropped frame has no
+    /// PC latency either way, so it is left to the game.
+    fn untimed_by_reflex(&mut self, present: &Present) -> bool {
+        self.reflex |= present.pc_latency_ms.is_some();
+        self.reflex
+            && present.pc_latency_ms.is_none()
+            && present.between_display_change_ms.is_some()
     }
 
     fn newest_ms(&self) -> Option<f64> {
@@ -231,6 +247,41 @@ mod tests {
         assert_eq!(summary.frames.fps, Some(62.5));
         assert_eq!(summary.frames.frame_time_ms, Some(16.0));
         assert_eq!(summary.displayed_fps, Some(125.0));
+    }
+
+    #[test]
+    fn shown_frames_without_reflex_markers_in_a_reflex_game_count_as_generated() {
+        let mut capture = Capture::default();
+        for i in 0..200 {
+            let mut frame = present(1, f64::from(i) * 8.0, 8.0);
+            frame.pc_latency_ms = (i % 2 == 0).then_some(25.0);
+            capture.push(frame);
+        }
+        let summary = capture.summary(1, Lows::Percentile).unwrap();
+        assert_eq!(summary.frames.fps, Some(62.5));
+        assert_eq!(summary.displayed_fps, Some(125.0));
+        assert_eq!(summary.pc_latency_ms, Some(25.0));
+    }
+
+    #[test]
+    fn without_reflex_markers_or_when_dropped_no_frame_is_generated() {
+        let mut capture = Capture::default();
+        steady(&mut capture, 0.0, 100, 10.0);
+        assert_eq!(
+            capture.summary(1, Lows::Percentile).unwrap().displayed_fps,
+            None
+        );
+        for i in 0..100 {
+            let mut frame = present(2, f64::from(i) * 10.0, 10.0);
+            frame.pc_latency_ms = (i % 2 == 0).then_some(25.0);
+            frame.between_display_change_ms = frame.pc_latency_ms.map(|_| 10.0);
+            capture.push(frame);
+        }
+        let summary = capture.summary(2, Lows::Percentile).unwrap();
+        assert_eq!(
+            (summary.frames.fps, summary.displayed_fps),
+            (Some(100.0), None)
+        );
     }
 
     #[test]
