@@ -80,7 +80,7 @@
   "menu.tab.stats": "Statistics",
   "menu.tab.stats.subtitle": "What the overlay shows.",
   "menu.applies_now": "Takes effect immediately.",
-  "menu.footer": "Up/Down   Left/Right page   Enter change   Esc close   {key} hide",
+  "menu.footer": "Up/Down   Left/Right page   Enter change   Esc close   {key} hide   Ctrl+{key} hide overlay",
   "setting.language": "Language",
   "setting.language.description": "Language of the menu and the overlay.",
   "setting.update_interval": "Update interval",

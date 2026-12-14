@@ -280,6 +280,15 @@ impl Layout {
         }
     }
 
+    /// Whether a frame-time graph is on screen: only then is it worth drawing
+    /// at every frame rather than at the text's interval.
+    pub fn draws_frame_time_graph(&self) -> bool {
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.items)
+            .any(|item| item.metric == Metric::FrameTime && item.shown && item.graph != Graph::None)
+    }
+
     /// Copies, shown, of the default items of each detected component in the
     /// order of the default blocks, then the bridged sensors labeled as their
     /// source names them, less those the block already has.
@@ -424,6 +433,21 @@ mod tests {
         + BOARD_ITEMS.len()
         + WINDOWS_ITEMS.len()
         + 1;
+
+    #[test]
+    fn a_frame_time_graph_is_drawn_only_while_shown_with_a_graph() {
+        fn frame_time(layout: &mut Layout) -> &mut Item {
+            let mut items = layout.blocks.iter_mut().flat_map(|b| b.items.iter_mut());
+            items.find(|i| i.metric == Metric::FrameTime).unwrap()
+        }
+        let mut layout = Layout::default();
+        assert!(layout.draws_frame_time_graph());
+        frame_time(&mut layout).graph = Graph::None;
+        assert!(!layout.draws_frame_time_graph());
+        frame_time(&mut layout).graph = Graph::Line;
+        frame_time(&mut layout).shown = false;
+        assert!(!layout.draws_frame_time_graph());
+    }
 
     #[test]
     fn default_shows_the_reference_metrics_once_each() {

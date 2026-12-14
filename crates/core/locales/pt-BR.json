@@ -80,7 +80,7 @@
   "menu.tab.stats": "Estatísticas",
   "menu.tab.stats.subtitle": "O que a sobreposição mostra.",
   "menu.applies_now": "Passa a valer imediatamente.",
-  "menu.footer": "Cima/Baixo   Esq/Dir página   Enter alterar   Esc fechar   {key} ocultar",
+  "menu.footer": "Cima/Baixo  Esq/Dir página  Enter alterar  Esc fechar  {key} ocultar  Ctrl+{key} sobreposição",
   "setting.language": "Idioma",
   "setting.language.description": "Idioma do menu e da sobreposição.",
   "setting.update_interval": "Intervalo de atualização",
