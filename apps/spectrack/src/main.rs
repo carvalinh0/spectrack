@@ -78,8 +78,8 @@ fn main() -> std::io::Result<()> {
     let system = SystemReader::start();
     let kernel = KernelReader::start();
     let system_language = Language::from_locale_name(&spectrack_platform::user_language());
-    let config_path = spectrack_platform::config_path();
-    let mut settings = load_settings(config_path.as_deref(), system_language);
+    let (mut settings, config_path) =
+        load_settings(spectrack_platform::config_path(), system_language);
     let snapshot = snapshot(&frames, &gpus, &system, &kernel, settings.lows);
     settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
@@ -113,21 +113,35 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-/// The saved settings, or the defaults before the first save. A file that
-/// cannot be read is kept aside and the user told, rather than lost at the
-/// next save.
-fn load_settings(path: Option<&Path>, language: Language) -> Settings {
-    let Some(Ok(Some(text))) = path.map(spectrack_platform::read_config) else {
-        return Settings::default();
+/// The saved settings, or the defaults before the first save, and the file
+/// to save them to. A file that cannot be read is kept aside and the user
+/// told, rather than lost at the next save.
+fn load_settings(path: Option<PathBuf>, language: Language) -> (Settings, Option<PathBuf>) {
+    let Some(path) = path else {
+        return (Settings::default(), None);
     };
-    match Config::parse(&text) {
-        Ok(config) => config.settings,
-        Err(_) => {
-            let path = path.expect("the text came from it");
-            if spectrack_platform::keep_unreadable_config(path).is_ok() {
-                spectrack_platform::alert(Texts::load(language).get("error.config_unreadable"));
-            }
-            Settings::default()
+    let read = spectrack_platform::read_config(&path).map(|text| text.map(|t| Config::parse(&t)));
+    match read {
+        Ok(None) => (Settings::default(), Some(path)),
+        Ok(Some(Ok(config))) => (config.settings, Some(path)),
+        Ok(Some(Err(_))) | Err(_) => (Settings::default(), keep_aside(path, language)),
+    }
+}
+
+/// Copies an unreadable config to `config.json.bak`. When even that fails,
+/// as with a file an antivirus or OneDrive holds open, this run saves
+/// nothing, so the defaults never replace the user's settings.
+fn keep_aside(path: PathBuf, language: Language) -> Option<PathBuf> {
+    let texts = Texts::load(language);
+    match spectrack_platform::keep_unreadable_config(&path) {
+        Ok(()) => {
+            spectrack_platform::alert(texts.get("error.config_unreadable"));
+            Some(path)
+        }
+        Err(error) => {
+            let text = texts.get("error.config_not_saved");
+            spectrack_platform::alert(&text.replace("{error}", &error.to_string()));
+            None
         }
     }
 }
@@ -417,6 +431,8 @@ impl Spectrack {
         let stem = theme::file_stem(&name);
         store_theme(&stem, text, texts)?;
         self.settings.theme = Some(stem.clone());
+        // A theme imported again under the name in use is read again.
+        self.theme_name = None;
         self.save();
         let message = match file.ignored.is_empty() {
             true => texts.get("theme.imported"),
@@ -442,6 +458,9 @@ impl Spectrack {
         let names = self.theme_names();
         if let Some(menu) = &mut self.menu {
             menu.set_themes(names);
+            // The menu took the edit before it was saved: on a failure it
+            // goes back to the colors in use.
+            menu.set_theme(self.theme.clone());
             menu.set_message(message);
         }
     }
@@ -506,10 +525,15 @@ impl Spectrack {
             self.settings.lows,
         );
         // Again at every reading: a profile just put in use may predate a
-        // component, which then gets its block there.
-        self.settings
-            .layout
-            .add_detected(&self.snapshot.components());
+        // component, which then gets its block there. Not while the menu is
+        // open: its pages and rows point at blocks by index, and a block
+        // inserted before them would point them at another (review,
+        // 2026-12-14); the block comes at the first reading after it closes.
+        if self.menu.is_none() {
+            self.settings
+                .layout
+                .add_detected(&self.snapshot.components());
+        }
         // Bridged sensors are chosen in the layout, so they are read here.
         let bridged = &self.system.report().bridge;
         self.settings.layout.add_bridged(bridged);
@@ -554,21 +578,18 @@ impl Spectrack {
     }
 }
 
-/// The theme's text, or the menu's message for why there is none.
 /// Keeps a theme file in the themes folder; the error is the menu's message.
 fn store_theme(stem: &str, text: &str, texts: &Texts) -> Result<(), String> {
-    let folder = spectrack_platform::themes_folder().ok_or_else(|| {
-        texts
-            .get("theme.unreadable")
-            .replace("{error}", "%APPDATA%")
-    })?;
+    let folder = spectrack_platform::themes_folder()
+        .ok_or_else(|| texts.get("theme.no_folder").to_string())?;
     spectrack_platform::save_theme(&folder, stem, text).map_err(|error| {
         texts
-            .get("theme.unreadable")
+            .get("theme.not_saved")
             .replace("{error}", &error.to_string())
     })
 }
 
+/// The theme's text, or the menu's message for why there is none.
 fn fetch_theme(source: &ThemeSource, texts: &Texts) -> Result<String, String> {
     let read = match source {
         ThemeSource::Insecure => return Err(texts.get("theme.not_https").to_string()),
