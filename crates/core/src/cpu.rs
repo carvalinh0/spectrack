@@ -1,6 +1,7 @@
 //! CPU readings. Windows' processor counters give usage and an estimate of
-//! each thread's clock; PawnIO's official AMDFamily17 module gives the raw
-//! registers for temperatures, package power and effective clocks. The
+//! each thread's clock; PawnIO's official AMDFamily17 and IntelMSR modules
+//! give the raw registers for temperatures, package power and effective
+//! clocks (Intel not checked on real hardware). The
 //! platform reads the raw values; this only decodes them, so it is tested
 //! with recorded ones.
 //!
@@ -19,6 +20,21 @@ pub const MSR_POWER_UNIT: u32 = 0xC001_0299;
 pub const MSR_PACKAGE_ENERGY: u32 = 0xC001_029B;
 pub const MSR_MPERF: u32 = 0xC000_00E7;
 pub const MSR_APERF: u32 = 0xC000_00E8;
+
+/// The same on Intel, read through PawnIO's IntelMSR module, which allows
+/// these addresses (Intel SDM, volume 4).
+pub const INTEL_MSR_MPERF: u32 = 0xE7;
+pub const INTEL_MSR_APERF: u32 = 0xE8;
+pub const INTEL_MSR_TEMPERATURE_TARGET: u32 = 0x1A2;
+pub const INTEL_MSR_PACKAGE_THERM_STATUS: u32 = 0x1B1;
+pub const INTEL_MSR_POWER_UNIT: u32 = 0x606;
+pub const INTEL_MSR_PACKAGE_ENERGY: u32 = 0x611;
+/// TjMax in bits 23:16 of the target; the readout below it in bits 22:16
+/// of the status.
+const INTEL_TJ_MAX_SHIFT: u32 = 16;
+const INTEL_TJ_MAX_MASK: u64 = 0xFF;
+const INTEL_READOUT_SHIFT: u32 = 16;
+const INTEL_READOUT_MASK: u64 = 0x7F;
 
 /// Families AMDFamily17 accepts: Zen to Zen 5.
 const ZEN_FAMILIES: std::ops::RangeInclusive<u32> = 0x17..=0x1A;
@@ -75,6 +91,11 @@ impl CpuId {
     /// Whether PawnIO's AMDFamily17 module reads this CPU.
     pub fn is_amd_zen(&self) -> bool {
         self.vendor == "AuthenticAMD" && ZEN_FAMILIES.contains(&self.family_model().0)
+    }
+
+    /// Whether PawnIO's IntelMSR module loads on this CPU.
+    pub fn is_intel(&self) -> bool {
+        self.vendor == "GenuineIntel"
     }
 }
 
@@ -164,15 +185,31 @@ fn per_thread(values: &[CounterValue]) -> Vec<f64> {
 
 /// One read of the registers through PawnIO; `None` where a read failed,
 /// such as when another program held the PCI lock too long.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AmdRegisters {
-    pub tctl: Option<u32>,
-    /// One per address of `ccd_registers`.
-    pub ccds: Vec<Option<u32>>,
-    /// The power unit register and the package energy counter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CpuRegisters {
+    pub thermal: Thermal,
+    /// The power unit register and the package energy counter; AMD and
+    /// Intel lay out RAPL the same way.
     pub energy: Option<(u64, u64)>,
     /// APERF and MPERF of each hardware thread.
     pub clocks: Vec<Option<(u64, u64)>>,
+}
+
+/// The temperature registers, which each maker keeps its own way.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Thermal {
+    Amd {
+        tctl: Option<u32>,
+        /// One per address of `ccd_registers`.
+        ccds: Vec<Option<u32>>,
+    },
+    /// Not checked on real hardware.
+    Intel {
+        /// `MSR_TEMPERATURE_TARGET`, which holds TjMax.
+        target: Option<u64>,
+        /// `IA32_PACKAGE_THERM_STATUS`.
+        package: Option<u64>,
+    },
 }
 
 /// What PawnIO gave, or why it gave nothing.
@@ -180,10 +217,10 @@ pub struct AmdRegisters {
 pub enum Sensors {
     Missing(Support),
     Read {
-        now: AmdRegisters,
+        now: CpuRegisters,
         /// The read before and the seconds since, for power and clocks;
         /// `None` on the first read.
-        before: Option<(AmdRegisters, f64)>,
+        before: Option<(CpuRegisters, f64)>,
     },
 }
 
@@ -241,33 +278,49 @@ fn sensor_readings(component: Component, sensors: &Sensors) -> Vec<Reading> {
         }
         Sensors::Read { now, before } => (now, before),
     };
-    let ccds: Vec<f32> = now
-        .ccds
-        .iter()
-        .flatten()
-        .filter_map(|&raw| ccd_celsius(raw))
-        .collect();
+    let (temperature, ccd_support, ccds) = temperatures(&now.thermal);
     let power = before
         .as_ref()
         .and_then(|(before, seconds)| package_watts(before.energy?, now.energy?, *seconds));
     let number = |value: Option<f64>| value.map(|v| Value::Number(v as f32));
     vec![
-        reading(
-            Metric::Temperature,
-            Support::Yes,
-            number(now.tctl.map(tctl_celsius)),
-        ),
-        reading(
-            Metric::CcdTemperature,
-            if now.ccds.is_empty() {
+        reading(Metric::Temperature, Support::Yes, number(temperature)),
+        reading(Metric::CcdTemperature, ccd_support, ccds),
+        reading(Metric::Power, Support::Yes, number(power)),
+    ]
+}
+
+/// The package temperature, and the CCDs' when the part has them.
+fn temperatures(thermal: &Thermal) -> (Option<f64>, Support, Option<Value>) {
+    match thermal {
+        Thermal::Amd { tctl, ccds } => {
+            let celsius: Vec<f32> = ccds
+                .iter()
+                .flatten()
+                .filter_map(|&raw| ccd_celsius(raw))
+                .collect();
+            let support = if ccds.is_empty() {
                 Support::Unsupported
             } else {
                 Support::Yes
-            },
-            (!ccds.is_empty()).then_some(Value::List(ccds)),
+            };
+            let list = (!celsius.is_empty()).then_some(Value::List(celsius));
+            (tctl.map(tctl_celsius), support, list)
+        }
+        Thermal::Intel { target, package } => (
+            target.zip(*package).and_then(|(t, p)| intel_celsius(t, p)),
+            Support::Unsupported,
+            None,
         ),
-        reading(Metric::Power, Support::Yes, number(power)),
-    ]
+    }
+}
+
+/// Intel reports how far below TjMax the package is. TjMax 0 means the
+/// register is not filled in, as in some virtual machines.
+fn intel_celsius(target: u64, status: u64) -> Option<f64> {
+    let tj_max = (target >> INTEL_TJ_MAX_SHIFT) & INTEL_TJ_MAX_MASK;
+    let below = (status >> INTEL_READOUT_SHIFT) & INTEL_READOUT_MASK;
+    (tj_max > 0).then_some(tj_max as f64 - below as f64)
 }
 
 fn tctl_celsius(raw: u32) -> f64 {
@@ -326,7 +379,7 @@ fn clock_mhz(input: &CpuInput) -> Option<f64> {
 }
 
 /// Threads that slept the whole interval have no MPERF ticks and no clock.
-fn effective_clocks(before: &AmdRegisters, now: &AmdRegisters, base_mhz: f64) -> Vec<f64> {
+fn effective_clocks(before: &CpuRegisters, now: &CpuRegisters, base_mhz: f64) -> Vec<f64> {
     before
         .clocks
         .iter()
@@ -459,11 +512,13 @@ mod tests {
         assert_eq!(package_watts(before, now, 0.0), None);
     }
 
-    fn registers(energy: u64, clocks: Vec<Option<(u64, u64)>>) -> AmdRegisters {
-        AmdRegisters {
-            tctl: Some(500 << 21),
-            // A CCD the part has, one it lacks, and a read that failed.
-            ccds: vec![Some(0xB68), Some(0x368), None],
+    fn registers(energy: u64, clocks: Vec<Option<(u64, u64)>>) -> CpuRegisters {
+        CpuRegisters {
+            thermal: Thermal::Amd {
+                tctl: Some(500 << 21),
+                // A CCD the part has, one it lacks, and a read that failed.
+                ccds: vec![Some(0xB68), Some(0x368), None],
+            },
             energy: Some((POWER_UNIT, energy)),
             clocks,
         }
@@ -523,9 +578,11 @@ mod tests {
     /// apart (2026-12-14); its one CCD first, then one it lacks.
     #[test]
     fn recorded_9800x3d_registers() {
-        let read = |ccd, energy, clock| AmdRegisters {
-            tctl: Some(0x5F3B_0000),
-            ccds: vec![Some(ccd), Some(0)],
+        let read = |ccd, energy, clock| CpuRegisters {
+            thermal: Thermal::Amd {
+                tctl: Some(0x5F3B_0000),
+                ccds: vec![Some(ccd), Some(0)],
+            },
             energy: Some((0xA_1000, energy)),
             clocks: vec![Some(clock)],
         };
@@ -578,9 +635,11 @@ mod tests {
 
     #[test]
     fn a_failed_read_shows_a_dash_and_a_model_without_ccds_is_unsupported() {
-        let now = AmdRegisters {
-            tctl: None,
-            ccds: Vec::new(),
+        let now = CpuRegisters {
+            thermal: Thermal::Amd {
+                tctl: None,
+                ccds: Vec::new(),
+            },
             ..registers(0, Vec::new())
         };
         let sensors = Sensors::Read { now, before: None };
@@ -599,5 +658,47 @@ mod tests {
             (Support::Unsupported, None)
         );
         assert_eq!(value_of(&r, Metric::Usage), (Support::Unsupported, None));
+    }
+
+    /// Not checked on real hardware: no Intel CPU here.
+    #[test]
+    fn intel_reads_the_distance_below_tjmax_and_has_no_ccds() {
+        let intel = |package| CpuRegisters {
+            thermal: Thermal::Intel {
+                // TjMax 100 °C in bits 23:16, an offset of 0 above it.
+                target: Some(0x0064_0000),
+                // A readout of 56 below TjMax in bits 22:16, valid bit set.
+                package,
+            },
+            ..registers(0, Vec::new())
+        };
+        let read = |package| {
+            let sensors = Sensors::Read {
+                now: intel(package),
+                before: None,
+            };
+            readings(
+                CPU,
+                &CpuInput {
+                    counters: None,
+                    sensors: &sensors,
+                },
+            )
+        };
+        let r = read(Some(0x8838_0000));
+        assert_eq!(
+            value_of(&r, Metric::Temperature),
+            (Support::Yes, Some(Value::Number(44.0)))
+        );
+        assert_eq!(
+            value_of(&r, Metric::CcdTemperature),
+            (Support::Unsupported, None)
+        );
+        assert_eq!(
+            value_of(&read(None), Metric::Temperature),
+            (Support::Yes, None)
+        );
+        assert!(id("GenuineIntel", 0x000B_0671).is_intel());
+        assert!(!ryzen_9800x3d().is_intel());
     }
 }

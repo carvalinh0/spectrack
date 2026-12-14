@@ -33,6 +33,8 @@ pub const AMD_MODULE: &str = "AMDFamily17.bin";
 pub const LPC_MODULE: &str = "LpcIO.bin";
 /// The SMBus of AMD chipsets (FCH), where memory modules answer.
 pub const SMBUS_MODULE: &str = "SmbusPIIX4.bin";
+/// MSRs of Intel CPUs; it refuses to load on any other maker's.
+pub const INTEL_MODULE: &str = "IntelMSR.bin";
 
 pub struct PawnIo {
     device: HANDLE,

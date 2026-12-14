@@ -6,12 +6,13 @@
 //! same pace. Each request names the program in focus, for its TCP
 //! connections.
 
-use crate::amd_sensors::AmdSensors;
+use crate::amd_sensors::{AmdSensors, CpuSensors};
 use crate::bluetooth::Batteries;
 use crate::bridge;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
 use crate::disks::Disk;
+use crate::intel_sensors::IntelSensors;
 use crate::smbus::Dimms;
 use crate::smu::Smu;
 use crate::super_io::SuperIo;
@@ -20,7 +21,7 @@ use crate::tcp_stats::TcpStats;
 use spectrack_core::battery::BatterySample;
 use spectrack_core::board::BoardSample;
 use spectrack_core::bridge::BridgeSensor;
-use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
+use spectrack_core::cpu::{CpuCounters, CpuId, CpuRegisters, Sensors};
 use spectrack_core::disk::DiskSample;
 use spectrack_core::gpu::CounterValue;
 use spectrack_core::memory::MemorySample;
@@ -123,7 +124,7 @@ impl SystemReader {
 
 fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let cpu = cpu_id();
-    let amd = AmdSensors::open(&cpu);
+    let cpu_sensors = open_cpu_sensors(&cpu);
     let smu = Smu::open(&cpu);
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
     let mut windows_counters = CounterQuery::open(&windows::PATHS);
@@ -131,13 +132,13 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let board = SuperIo::open();
     let dimms = Dimms::open();
     let batteries = Batteries::find();
-    let mut previous: Option<(AmdRegisters, Instant)> = None;
+    let mut previous: Option<(CpuRegisters, Instant)> = None;
     let (mut tcp, mut tcp_before, mut game) = (TcpStats::default(), Vec::new(), None);
     loop {
-        let sensors = match &amd {
+        let sensors = match &cpu_sensors {
             Err(support) => Sensors::Missing(*support),
-            Ok(amd) => {
-                let (now, at) = (amd.read(), Instant::now());
+            Ok(source) => {
+                let (now, at) = (source.read(), Instant::now());
                 let before = previous
                     .replace((now.clone(), at))
                     .map(|(registers, then)| (registers, (at - then).as_secs_f64()));
@@ -183,4 +184,13 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
         // Requests that came in while reading ask for the same report.
         game = wanted.try_iter().last().unwrap_or(focus);
     }
+}
+
+/// The maker's PawnIO module, or why there is none: the AMD module's answer
+/// when neither maker matches.
+fn open_cpu_sensors(cpu: &CpuId) -> Result<Box<dyn CpuSensors>, Support> {
+    if cpu.is_intel() {
+        return IntelSensors::open(cpu).map(|s| Box::new(s) as Box<dyn CpuSensors>);
+    }
+    AmdSensors::open(cpu).map(|s| Box::new(s) as Box<dyn CpuSensors>)
 }
