@@ -1,3 +1,7 @@
 /target
 # The installer and its checksum, written by .github/scripts/package.ps1.
 /spectrack-v*-setup.exe*
+# The plan and the reference images stay on the maintainer's machine.
+/task.md
+/infos.png
+/configurações.png
