@@ -51,8 +51,10 @@ Show or hide overlay, and Exit.
 
 The settings tabs:
 
-- **General**: language, theme, font, the hotkeys and where the overlay is
-  anchored (the window in focus or a monitor).
+- **General**: language, the hotkeys, where the overlay is anchored (the
+  window in focus or a monitor) and **Personalization**: the theme, its
+  colors, theme import and export (to the clipboard), and the font. Editing
+  the built-in theme saves an editable copy, "My theme".
 - **Statistics**: which blocks and metrics to show, and how (text, bar,
   graph, percentage, color, size).
 - **Profiles**: Compact, Detailed and Full to start with; rename, change,
@@ -62,8 +64,9 @@ The settings tabs:
 
 Settings are saved in `%APPDATA%\Spectrack\config.json`. Themes are JSON
 files that only change the look (colors and background opacity); import one
-from a file or an `https://` link. A sensor that does not exist or cannot be
-read shows `—`, never an invented value.
+from a file or an `https://` link, or export the one in use to share it. A
+sensor that does not exist or cannot be read shows `—`, never an invented
+value.
 
 ## Compatibility
 
