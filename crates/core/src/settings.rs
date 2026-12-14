@@ -191,8 +191,8 @@ pub struct Settings {
     pub overlay_position: Placement,
     pub lows: Lows,
     pub menu_key: Shortcut,
-    /// Hides and shows the overlay; Ctrl+F10 by default, since Shift+F10 is
-    /// Windows' context-menu key.
+    /// Hides and shows the overlay; F9 by default (user ruling, 2026-12-14),
+    /// changeable in General.
     pub hide_key: Shortcut,
     pub anchor: Anchor,
     /// The name of an imported theme; `None` is the built-in one.
@@ -224,8 +224,8 @@ impl Default for Settings {
                 function: 10,
             },
             hide_key: Shortcut {
-                control: true,
-                function: 10,
+                control: false,
+                function: 9,
             },
             anchor: ANCHORS[0],
             theme: None,
@@ -551,10 +551,14 @@ mod tests {
     fn keys_cycle_through_f1_to_f12_and_never_take_each_other() {
         let mut settings = Settings::default();
         assert_eq!(settings.menu_key.name(), "F10");
-        assert_eq!(settings.hide_key.name(), "Ctrl+F10");
+        assert_eq!(settings.hide_key.name(), "F9");
         settings.step(Setting::MenuKey, true);
         assert_eq!(settings.menu_key.name(), "F11");
         // Ctrl+F10 forward is Ctrl+F11, the menu key, so the hide key skips it.
+        settings.hide_key = Shortcut {
+            control: true,
+            function: 10,
+        };
         settings.menu_key = Shortcut {
             control: true,
             function: 11,
