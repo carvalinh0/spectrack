@@ -431,12 +431,13 @@ mod tests {
                 Kind::Disk,
                 Kind::Network,
                 Kind::Kernel,
+                Kind::Board,
                 Kind::Program,
                 Kind::Spectrack
             ]
         );
         assert_eq!(settings.move_block(0, true), 0);
-        assert_eq!(settings.move_block(8, false), 8);
+        assert_eq!(settings.move_block(9, false), 9);
         let metrics = |s: &Settings| -> Vec<Metric> {
             s.layout.blocks[2].items[..3]
                 .iter()
@@ -496,15 +497,15 @@ mod tests {
     fn categories_are_made_filled_and_deleted_and_so_is_any_block() {
         let mut settings = Settings::default();
         assert_eq!(settings.add_category("  "), None);
-        assert_eq!(settings.add_category(" Temps "), Some(9));
-        let category = &settings.layout.blocks[9];
+        assert_eq!(settings.add_category(" Temps "), Some(10));
+        let category = &settings.layout.blocks[10];
         assert_eq!((category.component, category.title), (None, Title::Custom));
         assert_eq!(category.custom_title, "Temps");
 
         let gpu_temperature = settings.layout.blocks[2].items[1].clone();
-        settings.add_item(9, gpu_temperature.clone());
+        settings.add_item(10, gpu_temperature.clone());
         assert_eq!(
-            settings.layout.blocks[9].items,
+            settings.layout.blocks[10].items,
             std::slice::from_ref(&gpu_temperature)
         );
         assert_eq!(settings.layout.blocks[2].items[1], gpu_temperature);
@@ -515,7 +516,7 @@ mod tests {
             2 + display::GPU_EXTRAS.len()
         );
         settings.delete_block(0);
-        assert_eq!(settings.layout.blocks.len(), 9);
+        assert_eq!(settings.layout.blocks.len(), 10);
         assert_eq!(
             settings.layout.blocks[0].component,
             Some(Component::first(Kind::Cpu))

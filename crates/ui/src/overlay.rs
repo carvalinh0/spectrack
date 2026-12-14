@@ -492,6 +492,7 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Disk => texts.get("overlay.disk"),
         Kind::Network => texts.get("overlay.network"),
         Kind::Kernel => texts.get("overlay.kernel"),
+        Kind::Board => texts.get("overlay.board"),
         Kind::Program => texts.get("overlay.program"),
         Kind::Spectrack => texts.get("overlay.spectrack"),
     }
@@ -536,6 +537,7 @@ fn system_label_key(metric: Metric) -> Option<&'static str> {
         Metric::PacketLoss => "overlay.packet_loss",
         Metric::DpcLatency | Metric::DpcDriver => "overlay.dpc",
         Metric::IsrLatency | Metric::IsrDriver => "overlay.isr",
+        Metric::BoardTemperatures => "overlay.temperatures",
         _ => return None,
     };
     Some(key)
@@ -609,7 +611,9 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
         (Metric::BusThroughput, _) => {
             Slots::Wide(with_unit(format::whole(number(reading)), " MB/s"))
         }
-        (Metric::CcdTemperature, value) => Slots::Wide(each(value, "", " °C")),
+        (Metric::CcdTemperature | Metric::BoardTemperatures, value) => {
+            Slots::Wide(each(value, "", " °C"))
+        }
         (Metric::GameSharedMemory | Metric::GameMemory, _) => {
             Slots::Wide(with_unit(format::one_decimal(number(reading)), " GB"))
         }
@@ -695,9 +699,14 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         Kind::Cpu => theme.cpu,
         Kind::Gpu => theme.gpu,
         Kind::Memory => theme.ram,
-        // Disks, network and kernel have no accent in `infos.png`; program
-        // texts take no line or graph.
-        Kind::Disk | Kind::Network | Kind::Kernel | Kind::Program | Kind::Spectrack => theme.value,
+        // Disks, network, kernel and board have no accent in `infos.png`;
+        // program texts take no line or graph.
+        Kind::Disk
+        | Kind::Network
+        | Kind::Kernel
+        | Kind::Board
+        | Kind::Program
+        | Kind::Spectrack => theme.value,
     }
 }
 
@@ -1251,7 +1260,7 @@ mod tests {
     fn program_info_shows_its_name_then_labeled_text_rows() {
         let snapshot = with_program_info();
         let mut layout = Layout::default();
-        for block in &mut layout.blocks[7..] {
+        for block in &mut layout.blocks[8..] {
             block.items.iter_mut().for_each(|item| item.shown = true);
         }
         let shown = screen_of(&snapshot, &layout);
@@ -1267,7 +1276,7 @@ mod tests {
             assert!(text.starts_with(&format!("{label} ")), "{text}");
             assert!(text.ends_with(&format!(" {value}")), "{text}");
         }
-        layout.blocks[7].title = Title::Name;
+        layout.blocks[8].title = Title::Name;
         assert_eq!(row(&screen_of(&snapshot, &layout), 10), "Cyberpunk 2077");
     }
 

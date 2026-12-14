@@ -15,6 +15,8 @@ pub enum Kind {
     Network,
     /// What the kernel's trace tells about drivers.
     Kernel,
+    /// The motherboard's Super I/O chip.
+    Board,
     /// The program in focus; its detected name is the block's name.
     Program,
     /// Spectrack itself.
@@ -144,6 +146,8 @@ pub enum Metric {
     /// The longest interrupt routine of the interval, in µs.
     IsrLatency,
     IsrDriver,
+    /// Each connected probe of the motherboard, in °C, as `Value::List`.
+    BoardTemperatures,
 }
 
 #[derive(Clone, Debug, PartialEq)]
