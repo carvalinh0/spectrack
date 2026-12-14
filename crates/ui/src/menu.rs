@@ -569,7 +569,7 @@ impl Menu {
             Some(Target::Item(block, item)) => format!(
                 "{} / {}",
                 block_label(layout, block, texts),
-                texts.get(&item_key(item_of(layout, block, item)))
+                item_name(item_of(layout, block, item), texts)
             ),
             Some(Target::Add(block)) => format!("{} / [ + ]", block_label(layout, block, texts)),
         }
@@ -731,11 +731,13 @@ fn label(row: Row, layout: &Layout, texts: &Texts) -> String {
     let key = match row {
         Row::Open(Target::Block(block)) => return block_label(layout, block, texts),
         Row::Open(Target::Item(block, item)) => {
-            return format!("  {}", texts.get(&item_key(item_of(layout, block, item))));
+            return format!("  {}", item_name(item_of(layout, block, item), texts));
         }
         Row::Open(Target::Add(_)) => return "  [ + ]".to_string(),
         Row::Edit(Field::NewCategory) => return "[ + ]".to_string(),
-        Row::Do(Command::Add(block, index)) => item_key(&layout.addable(block)[index]),
+        Row::Do(Command::Add(block, index)) => {
+            return item_name(&layout.addable(block)[index], texts);
+        }
         Row::Do(_) => "page.delete".to_string(),
         Row::Setting(setting) => setting_key(setting).to_string(),
         Row::Edit(Field::Label(..)) => "page.label".to_string(),
@@ -783,8 +785,13 @@ fn block_label(layout: &Layout, block: usize, texts: &Texts) -> String {
 }
 
 /// Numbered from 1 when several components of the kind were found, as the
-/// overlay's short titles are.
+/// overlay's short titles are. A bridged sensor names the device its
+/// source puts it under.
 fn component_label(component: Component, layout: &Layout, texts: &Texts) -> String {
+    if component.kind == Kind::Bridge {
+        let entry = layout.bridge.get(usize::from(component.index));
+        return entry.map_or_else(String::new, |entry| entry.group.clone());
+    }
     let name = texts
         .get(&format!("block.{}", kind_key(component.kind)))
         .to_string();
@@ -793,8 +800,17 @@ fn component_label(component: Component, layout: &Layout, texts: &Texts) -> Stri
         .iter()
         .any(|c| c.kind == component.kind && *c != component);
     match several {
-        true => format!("{name}{}", u16::from(component.index) + 1),
+        true => format!("{name}{}", component.index + 1),
         false => name,
+    }
+}
+
+/// An item's name in the menu. A bridged sensor has no text of ours: it
+/// goes by the label its source gave.
+fn item_name(item: &Item, texts: &Texts) -> String {
+    match (&item.label, item.component.kind) {
+        (Some(label), Kind::Bridge) => label.clone(),
+        _ => texts.get(&item_key(item)).to_string(),
     }
 }
 
@@ -819,6 +835,7 @@ fn kind_key(kind: Kind) -> &'static str {
         Kind::Kernel => "kernel",
         Kind::Board => "board",
         Kind::Windows => "windows",
+        Kind::Bridge => "bridge",
         Kind::Program => "program",
         Kind::Spectrack => "spectrack",
     }
@@ -894,6 +911,7 @@ fn metric_key(metric: Metric) -> &'static str {
         Metric::InterruptTime => "interrupt_time",
         Metric::PagingRate => "paging_rate",
         Metric::StandbyMemory => "standby_memory",
+        Metric::Bridge => "value",
     }
 }
 
@@ -1076,6 +1094,7 @@ fn put(buffer: &mut Buffer, x: u16, y: u16, text: &str, rgb: Rgb) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spectrack_core::bridge::BridgeSensor;
     use spectrack_core::i18n::Language;
     use spectrack_core::reading::{Component, Reading};
 
@@ -1865,5 +1884,44 @@ mod tests {
         let screen = menu.screen(&settings, &snapshot, &Theme::default(), &texts, "F10");
         assert_eq!(screen.buffer[(WIDTH - 2, 0)].symbol(), "]");
         assert_eq!(screen.buffer[(WIDTH - 6, 0)].symbol(), "统");
+    }
+
+    #[test]
+    fn a_bridged_sensor_is_offered_by_its_source_s_label_and_device() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        settings.layout.add_bridged(&[BridgeSensor {
+            key: "hwinfo:f0000300:0:01000000".into(),
+            group: "CPU [#0]: AMD Ryzen 7 9800X3D".into(),
+            label: "CPU (Tctl/Tdie)".into(),
+            value: 61.0,
+            unit: "°C".into(),
+        }]);
+        settings.add_category("Temps");
+        let count = settings.layout.addable(11).len();
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; 73 + 26]);
+        inputs.push(Input::Enter);
+        inputs.extend(vec![Input::Down; count - 1]);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        let offered = row(&screen, menu.selected_y());
+        assert!(
+            offered.trim_start().starts_with("CPU (Tctl/Tdie)"),
+            "{offered}"
+        );
+        assert!(
+            offered.ends_with("CPU [#0]: AMD Ryzen 7 9800X3D"),
+            "{offered}"
+        );
+
+        press(&mut menu, &mut settings, &[Input::Enter]);
+        let added = &settings.layout.blocks[11].items;
+        assert_eq!(
+            (added[0].component.kind, added[0].metric),
+            (Kind::Bridge, Metric::Bridge)
+        );
+        let screen = screen_of(&menu, &settings, &readable());
+        let shown = row(&screen, menu.selected_y());
+        assert!(shown.trim_start().starts_with("CPU (Tctl/Tdie)"), "{shown}");
     }
 }

@@ -37,7 +37,7 @@ fn main() {
         println!("{sample:?}");
         let component = Component {
             kind: Kind::Disk,
-            index: index as u8,
+            index: index as u16,
         };
         print(disk::readings(component, sample));
     }
