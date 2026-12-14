@@ -107,6 +107,12 @@ pub enum Metric {
     PcieReplays,
     /// Memory errors since the driver started; GeForce cards report none.
     EccErrors,
+    /// The hottest point of the GPU die, in °C (NVAPI, undocumented).
+    Hotspot,
+    /// The hottest point of the VRAM, in °C (NVAPI, undocumented).
+    MemoryJunction,
+    /// The GPU core's voltage, in volts (NVAPI, undocumented).
+    CoreVoltage,
     /// Busiest engine of each type, every process summed, in percent.
     Engine3d,
     EngineCompute,

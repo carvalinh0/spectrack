@@ -31,6 +31,11 @@ pub struct GpuSample {
     pub fan_rpm: Vec<u32>,
     pub limiters: Option<Limiters>,
     pub ecc_errors: Option<u64>,
+    /// NVAPI's undocumented thermal sensors in 1/256 °C, as read; which
+    /// one is what depends on the GPU's series (`nvapi_temperatures`).
+    pub thermal_sensors: Vec<i32>,
+    /// NVAPI's undocumented core voltage rail.
+    pub core_microvolts: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +203,7 @@ fn list(component: Component, metric: Metric, values: &[u32]) -> Reading {
 
 fn device_readings(component: Component, s: &GpuSample, game_gb: Option<f32>) -> Vec<Reading> {
     let n = |metric, value: Option<u32>| number(component, metric, value.map(f64::from));
+    let (hotspot, junction) = nvapi_temperatures(&s.name, &s.thermal_sensors);
     let memory = s
         .memory_used_bytes
         .zip(s.memory_total_bytes)
@@ -230,7 +236,39 @@ fn device_readings(component: Component, s: &GpuSample, game_gb: Option<f32>) ->
             s.limiters.map(|l| Value::Labels(l.labels())),
         ),
         number(component, Metric::EccErrors, s.ecc_errors.map(|e| e as f64)),
+        celsius(component, Metric::Hotspot, hotspot),
+        celsius(component, Metric::MemoryJunction, junction),
+        number(
+            component,
+            Metric::CoreVoltage,
+            s.core_microvolts
+                .filter(|&uv| uv > 0)
+                .map(|uv| uv as f64 / 1e6),
+        ),
     ]
+}
+
+fn celsius(component: Component, metric: Metric, value: Option<f32>) -> Reading {
+    reading(component, metric, value.map(Value::Number))
+}
+
+/// The hotspot and the memory junction in °C, from NVAPI's thermal sensors
+/// as LibreHardwareMonitor maps them: the hotspot is sensor 1, except on the
+/// RTX 50 series, whose driver no longer reports it; the memory junction is
+/// sensor 2 on the RTX 50, 7 on the RTX 40 and 9 before. Unverified beyond
+/// the RTX 4070 SUPER; a sensor that reads 0 or less is missing.
+pub fn nvapi_temperatures(name: &str, sensors: &[i32]) -> (Option<f32>, Option<f32>) {
+    let rtx_50 = name.contains("RTX 50") || name.contains("Blackwell");
+    let junction = match () {
+        _ if rtx_50 => 2,
+        _ if name.contains("RTX 40") => 7,
+        _ => 9,
+    };
+    let at = |index: usize| {
+        let raw = *sensors.get(index)?;
+        (raw > 0).then(|| raw as f32 / 256.0)
+    };
+    ((!rtx_50).then(|| at(1)).flatten(), at(junction))
 }
 
 fn link_readings(component: Component, s: &GpuSample) -> Vec<Reading> {
@@ -414,6 +452,9 @@ mod tests {
             fan_rpm: vec![1480, 1510],
             limiters: Some(Limiters::from_nvml(NVML_SW_POWER_CAP)),
             ecc_errors: None,
+            // Recorded on the RTX 4070 SUPER at idle, 2026-12-14.
+            thermal_sensors: vec![12967, 15592, 14352, 13944, 13800, 15592, 13312, 14848],
+            core_microvolts: Some(925_000),
         }
     }
 
@@ -502,6 +543,35 @@ mod tests {
         assert_eq!(
             value_of(&r, Metric::Limiters),
             Some(Value::Labels(vec!["limiter.power"]))
+        );
+    }
+
+    #[test]
+    fn converts_nvapi_units() {
+        let r = all();
+        assert_eq!(number_of(&r, Metric::Hotspot), 60.906_25);
+        assert_eq!(number_of(&r, Metric::MemoryJunction), 58.0);
+        assert!((number_of(&r, Metric::CoreVoltage) - 0.925).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_memory_junction_sensor_depends_on_the_series() {
+        let mut sensors = vec![0; 10];
+        sensors[1] = 80 * 256;
+        sensors[2] = 60 * 256;
+        sensors[7] = 70 * 256;
+        sensors[9] = 90 * 256;
+        let of = |name: &str| nvapi_temperatures(name, &sensors);
+        assert_eq!(
+            of("NVIDIA GeForce RTX 4070 SUPER"),
+            (Some(80.0), Some(70.0))
+        );
+        assert_eq!(of("NVIDIA GeForce RTX 3080"), (Some(80.0), Some(90.0)));
+        // The RTX 50 series reports no hotspot.
+        assert_eq!(of("NVIDIA GeForce RTX 5080"), (None, Some(60.0)));
+        assert_eq!(
+            nvapi_temperatures("NVIDIA GeForce RTX 3080", &[]),
+            (None, None)
         );
     }
 

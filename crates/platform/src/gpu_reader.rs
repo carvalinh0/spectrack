@@ -3,6 +3,7 @@
 
 use crate::adapters::adapter_luids;
 use crate::gpu_counters::GpuCounterQuery;
+use crate::nvapi::NvApi;
 use crate::nvml::Nvml;
 use spectrack_core::gpu::{GpuCounters, GpuSample};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -60,18 +61,26 @@ impl GpuReader {
 
 fn read(wanted: &Receiver<()>, reports: &Sender<GpuReport>) {
     let nvml = Nvml::load();
+    let nvapi = NvApi::load();
     let luids = adapter_luids();
     let mut counters = GpuCounterQuery::open();
     loop {
         let devices = nvml.iter().flat_map(|nvml| {
-            (0..nvml.devices()).map(|index| GpuDevice {
-                sample: nvml.sample(index),
-                luid: nvml.pci_address(index).and_then(|address| {
-                    luids
-                        .iter()
-                        .find(|(a, _)| *a == address)
-                        .map(|(_, luid)| luid.clone())
-                }),
+            (0..nvml.devices()).map(|index| {
+                let address = nvml.pci_address(index);
+                let mut sample = nvml.sample(index);
+                if let Some((nvapi, (bus, _))) = nvapi.as_ref().zip(address) {
+                    (sample.thermal_sensors, sample.core_microvolts) = nvapi.sample(bus);
+                }
+                GpuDevice {
+                    sample,
+                    luid: address.and_then(|address| {
+                        luids
+                            .iter()
+                            .find(|(a, _)| *a == address)
+                            .map(|(_, luid)| luid.clone())
+                    }),
+                }
             })
         });
         let report = GpuReport {

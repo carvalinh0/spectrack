@@ -578,6 +578,9 @@ fn gpu_label_key(metric: Metric) -> Option<&'static str> {
         Metric::PcieLink => "overlay.pcie",
         Metric::PcieReplays => "overlay.pcie_replays",
         Metric::EccErrors => "overlay.ecc",
+        Metric::Hotspot => "overlay.hotspot",
+        Metric::MemoryJunction => "overlay.memory_junction",
+        Metric::CoreVoltage => "overlay.core_voltage",
         Metric::Engine3d => "overlay.engine_3d",
         Metric::EngineCompute => "overlay.engine_compute",
         Metric::EngineCopy => "overlay.engine_copy",
@@ -627,6 +630,13 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
             Slots::Wide(with_unit(format::whole(number(reading)), " MHz"))
         }
         (Metric::Power, _) => Slots::Wide(with_unit(format::whole(number(reading)), " W")),
+        (Metric::Hotspot | Metric::MemoryJunction, _) => {
+            Slots::Wide(with_unit(format::whole(number(reading)), " °C"))
+        }
+        (Metric::CoreVoltage, _) => {
+            let volts = number(reading).map_or_else(|| MISSING.to_string(), |v| format!("{v:.3}"));
+            Slots::Wide(with_unit(volts, " V"))
+        }
         (Metric::BusThroughput, _) => {
             Slots::Wide(with_unit(format::whole(number(reading)), " MB/s"))
         }
