@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # CI never opens a debugger: without debuginfo the test binaries link
+  # faster and the cache rust-cache saves and restores is smaller.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   check:
     runs-on: windows-latest

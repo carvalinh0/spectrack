@@ -1,5 +1,8 @@
 [toolchain]
 # Pinned so local builds and CI run the same rustc and clippy lints.
 channel = "1.100.0"
+# Without rust-docs: on Windows its thousands of small files are most of the
+# time `rustup toolchain install` takes in CI, and nothing here reads them.
+profile = "minimal"
 components = ["rustfmt", "clippy"]
 targets = ["x86_64-pc-windows-msvc"]
