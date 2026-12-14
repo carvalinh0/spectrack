@@ -422,6 +422,40 @@ impl Settings {
         self.profile = Some(profile);
     }
 
+    /// Puts the default back in place of a value only a hand-edited file can
+    /// hold: a profile that is not there would panic at every save, F0 is no
+    /// key and an interval of 0 would redraw without pause.
+    pub fn sanitize(&mut self) {
+        let defaults = Self::default();
+        self.update_interval_ms = listed(
+            self.update_interval_ms,
+            &UPDATE_INTERVALS_MS,
+            defaults.update_interval_ms,
+        );
+        self.window_opacity = listed(
+            self.window_opacity,
+            &WINDOW_OPACITIES,
+            defaults.window_opacity,
+        );
+        self.text_opacity = listed(self.text_opacity, &CONTENT_OPACITIES, defaults.text_opacity);
+        self.graph_opacity = listed(
+            self.graph_opacity,
+            &CONTENT_OPACITIES,
+            defaults.graph_opacity,
+        );
+        self.overlay_scale = listed(self.overlay_scale, &OVERLAY_SCALES, defaults.overlay_scale);
+        self.menu_scale = listed(self.menu_scale, &OVERLAY_SCALES, defaults.menu_scale);
+        let keys_valid = SHORTCUTS.contains(&self.menu_key)
+            && SHORTCUTS.contains(&self.hide_key)
+            && self.menu_key != self.hide_key;
+        if !keys_valid {
+            (self.menu_key, self.hide_key) = (defaults.menu_key, defaults.hide_key);
+        }
+        self.profile = self
+            .profile
+            .filter(|&profile| profile < self.profiles.len());
+    }
+
     /// Copies what is shown into the profile in use, as before saving the
     /// settings to a file.
     pub fn save_profile(&mut self) {
@@ -470,15 +504,24 @@ impl Settings {
     }
 }
 
-/// The theme's color, then each of `COLORS`.
 fn alpha_of_percent(percent: u8) -> u8 {
     (f32::from(percent.min(100)) * 2.55).round() as u8
 }
 
+/// The theme's color, then each of `COLORS`.
 fn color_choices() -> Vec<Option<Rgb>> {
     std::iter::once(None)
         .chain(COLORS.iter().map(|(_, rgb)| Some(*rgb)))
         .collect()
+}
+
+/// `value` when it is one of `list`, else `default`.
+fn listed<T: PartialEq + Copy>(value: T, list: &[T], default: T) -> T {
+    if list.contains(&value) {
+        value
+    } else {
+        default
+    }
 }
 
 fn neighbour(index: usize, up: bool, len: usize) -> usize {
@@ -489,8 +532,6 @@ fn neighbour(index: usize, up: bool, len: usize) -> usize {
     }
 }
 
-/// The choice after `current`, or before it when not `forward`, wrapping at
-/// the ends. A `current` not among the choices gives the first.
 /// The next key that is not `other`, so the two keys never collide.
 fn step_key(key: Shortcut, other: Shortcut, forward: bool) -> Shortcut {
     let next = step(&SHORTCUTS, key, forward);
@@ -501,6 +542,8 @@ fn step_key(key: Shortcut, other: Shortcut, forward: bool) -> Shortcut {
     }
 }
 
+/// The choice after `current`, or before it when not `forward`, wrapping at
+/// the ends. A `current` not among the choices gives the first.
 fn step<T: Clone + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
     let len = choices.len();
     let index = match choices.iter().position(|c| *c == current) {

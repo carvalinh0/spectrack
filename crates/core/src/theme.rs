@@ -241,7 +241,8 @@ impl ThemeSource {
         } else if lower.starts_with("http://") {
             Some(Self::Insecure)
         } else if lower.starts_with("https://") {
-            Some(Self::Link(raw_github(text)))
+            let link = format!("https://{}", &text["https://".len()..]);
+            Some(Self::Link(raw_github(&link)))
         } else {
             Some(Self::File(text.to_string()))
         }
@@ -249,11 +250,18 @@ impl ThemeSource {
 }
 
 /// The host, port and path (with any query) of an `https://` link, for the
-/// request; the fragment stays in the browser and is dropped.
-pub fn split_https(link: &str) -> Option<(&str, u16, &str)> {
+/// request; the fragment stays in the browser and is dropped, and a query
+/// right after the host gets the root path before it.
+pub fn split_https(link: &str) -> Option<(&str, u16, String)> {
     let rest = link.strip_prefix("https://")?;
     let rest = rest.split('#').next().unwrap_or(rest);
-    let (authority, path) = rest.find('/').map_or((rest, "/"), |at| rest.split_at(at));
+    let (authority, path) = rest
+        .find(['/', '?'])
+        .map_or((rest, ""), |at| rest.split_at(at));
+    let path = match path.starts_with('/') {
+        true => path.to_string(),
+        false => format!("/{path}"),
+    };
     let (host, port) = match authority.split_once(':') {
         Some((host, port)) => (host, port.parse().ok()?),
         None => (authority, 443),
@@ -428,6 +436,10 @@ mod tests {
             ThemeSource::of("HTTP://example.com/t.json"),
             Some(ThemeSource::Insecure)
         );
+        assert_eq!(
+            ThemeSource::of("HTTPS://Example.com/t.json"),
+            Some(ThemeSource::Link("https://Example.com/t.json".into()))
+        );
         assert_eq!(ThemeSource::of("  "), None);
     }
 
@@ -435,11 +447,19 @@ mod tests {
     fn an_https_link_splits_into_host_port_and_path() {
         assert_eq!(
             split_https("https://raw.githubusercontent.com/a/b/main/t.json?x=1#top"),
-            Some(("raw.githubusercontent.com", 443, "/a/b/main/t.json?x=1"))
+            Some((
+                "raw.githubusercontent.com",
+                443,
+                "/a/b/main/t.json?x=1".into()
+            ))
         );
         assert_eq!(
             split_https("https://example.com:8443"),
-            Some(("example.com", 8443, "/"))
+            Some(("example.com", 8443, "/".into()))
+        );
+        assert_eq!(
+            split_https("https://example.com?theme=dark"),
+            Some(("example.com", 443, "/?theme=dark".into()))
         );
         for link in [
             "http://example.com/",

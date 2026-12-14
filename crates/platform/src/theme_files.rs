@@ -90,7 +90,7 @@ pub fn download(link: &str, limit: u64) -> io::Result<String> {
     // SAFETY: as above.
     let connection =
         Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) }).checked()?;
-    let (verb, path) = (wide("GET"), wide(path));
+    let (verb, path) = (wide("GET"), wide(&path));
     // SAFETY: as above; null version, referrer and accept types take the
     // defaults.
     let request = Handle(unsafe {

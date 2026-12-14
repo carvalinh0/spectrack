@@ -8,6 +8,8 @@
 use crate::bridge::{BridgeEntry, BridgeSensor};
 use crate::reading::{Component, Kind, Metric};
 use crate::theme::Rgb;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 /// What is drawn with a value's text, which is always shown.
@@ -315,17 +317,21 @@ impl Layout {
     }
 
     /// Keeps each sensor of HWiNFO or AIDA64 not seen before, so the index
-    /// of one already chosen never changes.
+    /// of one already chosen never changes; for the same reason nothing is
+    /// pruned, and the list only grows with sensors never seen before. It
+    /// runs at every reading with some 500 sensors, hence the set of keys.
     pub fn add_bridged(&mut self, sensors: &[BridgeSensor]) {
-        for sensor in sensors {
-            if !self.bridge.iter().any(|entry| entry.key == sensor.key) {
-                self.bridge.push(BridgeEntry {
-                    key: sensor.key.clone(),
-                    group: sensor.group.clone(),
-                    label: sensor.label.clone(),
-                });
-            }
-        }
+        let mut known: HashSet<&str> = self.bridge.iter().map(|entry| entry.key.as_str()).collect();
+        let new: Vec<BridgeEntry> = sensors
+            .iter()
+            .filter(|sensor| known.insert(&sensor.key))
+            .map(|sensor| BridgeEntry {
+                key: sensor.key.clone(),
+                group: sensor.group.clone(),
+                label: sensor.label.clone(),
+            })
+            .collect();
+        self.bridge.extend(new);
     }
 
     /// Whether a frame-time graph is on screen: only then is it worth drawing
@@ -341,7 +347,7 @@ impl Layout {
     /// order of the default blocks, then the bridged sensors labeled as their
     /// source names them, less those the block already has.
     pub fn addable(&self, block: usize) -> Vec<Item> {
-        let defaults = Layout::default().blocks;
+        let defaults = default_blocks();
         let rank = |component: &Component| {
             let of_kind = |b: &Block| b.component.is_some_and(|d| d.kind == component.kind);
             (defaults.iter().position(of_kind), component.index)
@@ -465,6 +471,13 @@ impl Default for Layout {
             bridge: Vec::new(),
         }
     }
+}
+
+/// The default blocks, built once: the menu asks `addable` for every row of
+/// the [ + ] page at every frame.
+fn default_blocks() -> &'static [Block] {
+    static DEFAULTS: OnceLock<Vec<Block>> = OnceLock::new();
+    DEFAULTS.get_or_init(|| Layout::default().blocks)
 }
 
 #[cfg(test)]
