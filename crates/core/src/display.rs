@@ -85,6 +85,7 @@ pub(crate) const NETWORK_ITEMS: [Metric; 5] = [
     Metric::Jitter,
     Metric::PacketLoss,
 ];
+pub(crate) const BOARD_ITEMS: [Metric; 2] = [Metric::BoardTemperatures, Metric::FanRpm];
 pub(crate) const KERNEL_ITEMS: [Metric; 4] = [
     Metric::DpcLatency,
     Metric::DpcDriver,
@@ -349,6 +350,7 @@ impl Default for Layout {
             block(Kind::Disk, &|c| DISK_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Network, &|c| NETWORK_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Kernel, &|c| KERNEL_ITEMS.map(|m| text(c, m)).into()),
+            block(Kind::Board, &|c| BOARD_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Program, &|c| {
                 vec![
                     text(c, Metric::Executable),
@@ -373,7 +375,8 @@ mod tests {
         + MEMORY_EXTRAS.len()
         + DISK_ITEMS.len()
         + NETWORK_ITEMS.len()
-        + KERNEL_ITEMS.len();
+        + KERNEL_ITEMS.len()
+        + BOARD_ITEMS.len();
 
     #[test]
     fn default_shows_the_reference_metrics_once_each() {
@@ -398,6 +401,7 @@ mod tests {
                 Kind::Disk,
                 Kind::Network,
                 Kind::Kernel,
+                Kind::Board,
                 Kind::Program,
                 Kind::Spectrack
             ]
@@ -429,6 +433,7 @@ mod tests {
         expected.extend(DISK_ITEMS);
         expected.extend(NETWORK_ITEMS);
         expected.extend(KERNEL_ITEMS);
+        expected.extend(BOARD_ITEMS);
         expected.extend([
             Metric::Executable,
             Metric::FileVersion,
@@ -460,6 +465,7 @@ mod tests {
                 first(Kind::Disk),
                 first(Kind::Network),
                 first(Kind::Kernel),
+                first(Kind::Board),
                 first(Kind::Program),
                 first(Kind::Spectrack)
             ]

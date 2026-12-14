@@ -3,6 +3,7 @@
 //! deterministic and testable with plain data.
 #![forbid(unsafe_code)]
 
+pub mod board;
 pub mod capture;
 pub mod cpu;
 pub mod disk;

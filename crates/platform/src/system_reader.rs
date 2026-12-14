@@ -8,8 +8,10 @@ use crate::amd_sensors::AmdSensors;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
 use crate::disks::Disk;
+use crate::super_io::SuperIo;
 use crate::system_memory::memory_sample;
 use crate::tcp_stats::TcpStats;
+use spectrack_core::board::BoardSample;
 use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
 use spectrack_core::disk::DiskSample;
 use spectrack_core::memory::MemorySample;
@@ -36,6 +38,8 @@ pub struct SystemReport {
     pub tcp: Result<Vec<TcpConnection>, Support>,
     /// The same at the report before, for what changed since.
     pub tcp_before: Vec<TcpConnection>,
+    /// The motherboard's Super I/O chip, or why it cannot be read.
+    pub board: Result<BoardSample, Support>,
 }
 
 impl Default for SystemReport {
@@ -48,6 +52,7 @@ impl Default for SystemReport {
             disks: Vec::new(),
             tcp: Ok(Vec::new()),
             tcp_before: Vec::new(),
+            board: Err(Support::Unsupported),
         }
     }
 }
@@ -93,6 +98,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let amd = AmdSensors::open(&cpu);
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
     let disks = Disk::all();
+    let board = SuperIo::open();
     let mut previous: Option<(AmdRegisters, Instant)> = None;
     let (mut tcp, mut tcp_before, mut game) = (TcpStats::default(), Vec::new(), None);
     loop {
@@ -126,6 +132,10 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
             disks: disks.iter().map(Disk::read).collect(),
             tcp_before: std::mem::replace(&mut tcp_before, tcp_now.clone().unwrap_or_default()),
             tcp: tcp_now,
+            board: board
+                .as_ref()
+                .map(SuperIo::read)
+                .map_err(|support| *support),
         };
         if reports.send(report).is_err() {
             return;

@@ -2,7 +2,7 @@
 //! temperatures by SMN, package energy and each thread's APERF and MPERF
 //! by MSR. `core::cpu` decodes them.
 
-use crate::pawnio::{AMD_MODULE, PawnIo, PciLock};
+use crate::pawnio::{AMD_MODULE, PCI_LOCK, PawnIo, SharedLock};
 use spectrack_core::cpu::{
     self, AmdRegisters, CpuId, MSR_APERF, MSR_MPERF, MSR_PACKAGE_ENERGY, MSR_POWER_UNIT,
     TCTL_REGISTER,
@@ -17,7 +17,7 @@ pub struct AmdSensors {
     pawnio: PawnIo,
     /// `None` when the lock could not be opened: SMN reads are then
     /// skipped rather than risked against another monitor's.
-    lock: Option<PciLock>,
+    lock: Option<SharedLock>,
     ccds: Vec<u32>,
 }
 
@@ -28,7 +28,7 @@ impl AmdSensors {
         }
         Ok(Self {
             pawnio: PawnIo::open(AMD_MODULE)?,
-            lock: PciLock::open(),
+            lock: SharedLock::open(PCI_LOCK),
             ccds: cpu::ccd_registers(id),
         })
     }

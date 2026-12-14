@@ -11,6 +11,7 @@
 //! settings menu. Until the tray icon (step 5), closing the console ends the
 //! program.
 
+use spectrack_core::board;
 use spectrack_core::capture::{Capture, ProcessSummary};
 use spectrack_core::cpu::{self, CpuInput};
 use spectrack_core::disk;
@@ -385,8 +386,8 @@ fn snapshot(
     Snapshot { names, readings }
 }
 
-/// The game's page faults, each disk, the network and the kernel's
-/// routines; `game` is the program in focus.
+/// The game's page faults, each disk, the network, the kernel's
+/// routines and the motherboard; `game` is the program in focus.
 fn system_readings(
     report: &SystemReport,
     trace: kernel::Input,
@@ -415,6 +416,13 @@ fn system_readings(
         Component::first(Kind::Kernel),
         trace,
     ));
+    let motherboard = Component::first(Kind::Board);
+    let chip = report.board.as_ref().map_err(|support| *support);
+    readings.extend(board::readings(motherboard, chip));
+    names.extend(
+        chip.ok()
+            .map(|sample| (motherboard, board::chip_name(sample.chip))),
+    );
     (readings, names)
 }
 

@@ -18,6 +18,7 @@ mod nvml;
 mod overlay;
 mod pawnio;
 mod presentmon;
+mod super_io;
 mod system_memory;
 mod system_reader;
 mod tcp_stats;
