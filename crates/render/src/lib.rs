@@ -592,13 +592,15 @@ impl Canvas {
         }
     }
 
-    /// Draws the set pixels of a glyph, each as a `scale`-sized square.
+    /// Draws the covered pixels of a glyph, each as a `scale`-sized square
+    /// at the color's alpha scaled by its coverage.
     fn glyph(&mut self, font: &Font, ch: char, (x, y): (u32, u32), scale: u32, color: Rgba) {
-        for (row, bits) in font.glyph(ch).iter().enumerate() {
-            let top = y + row as u32 * scale;
-            for column in (0..font.width()).filter(|c| font::is_set(*bits, *c)) {
-                self.fill(x + column * scale, top, scale, scale, color);
-            }
+        let width = font.width().max(1);
+        for (at, &coverage) in font.glyph(ch).iter().enumerate().filter(|(_, c)| **c != 0) {
+            let (column, row) = (at as u32 % width, at as u32 / width);
+            let alpha = (u32::from(color[3]) * u32::from(coverage) / 255) as u8;
+            let color = [color[0], color[1], color[2], alpha];
+            self.fill(x + column * scale, y + row * scale, scale, scale, color);
         }
     }
 }
@@ -656,7 +658,7 @@ mod tests {
 
     #[test]
     fn terminus_normal_is_the_same_size_with_thinner_strokes() {
-        let lit = |font: &Font| -> u32 { font.glyph('M').iter().map(|row| row.count_ones()).sum() };
+        let lit = |font: &Font| font.glyph('M').iter().filter(|c| **c != 0).count();
         for height in TERMINUS_HEIGHTS {
             let (bold, normal) = (
                 Fonts::terminus(height, true),
@@ -945,9 +947,9 @@ mod tests {
     }
 
     fn assert_glyph_at(canvas: &Canvas, font: &Font, ch: char, (x, y): (u32, u32), scale: u32) {
-        for (row, bits) in font.glyph(ch).iter().enumerate() {
+        for (row, cells) in font.glyph(ch).chunks(font.width() as usize).enumerate() {
             for column in 0..font.width() {
-                let expected = if font::is_set(*bits, column) {
+                let expected = if cells[column as usize] != 0 {
                     RED_PIXEL
                 } else {
                     BG
