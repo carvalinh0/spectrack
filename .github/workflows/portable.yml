@@ -1,0 +1,58 @@
+name: Linux and macOS
+
+# Disabled until the Windows-only parts are ported (user decision, 2026-12-14):
+# the overlay window, the sensors, the tray and the hotkeys live in
+# crates/platform, which has only a Windows backend, so the app does not build
+# for Linux or macOS yet. To enable: remove `if: false` from both jobs once
+# crates/platform builds there; after that, `package` should also go into
+# release.yml beside the Windows installer.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  # The portable crates, tested on each system so they stay portable.
+  check:
+    if: false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy -p spectrack-core -p spectrack-ui -p spectrack-render --all-targets --locked -- -D warnings
+      - run: cargo test -p spectrack-core -p spectrack-ui -p spectrack-render --locked
+
+  # The executable, as an untested build to try.
+  package:
+    if: false
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked -p spectrack
+      - run: tar -czf spectrack-${{ matrix.target }}.tar.gz LICENSE -C target/release spectrack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: spectrack-${{ matrix.target }}
+          path: spectrack-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
