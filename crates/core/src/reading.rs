@@ -9,6 +9,8 @@ pub enum Kind {
     Cpu,
     Gpu,
     Memory,
+    /// A storage drive, one per disk Windows numbers.
+    Disk,
     /// The program in focus; its detected name is the block's name.
     Program,
     /// Spectrack itself.

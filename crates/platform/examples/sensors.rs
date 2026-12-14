@@ -1,9 +1,10 @@
-//! Prints what the CPU and memory thread reads, raw and decoded, to check it
+//! Prints what the CPU, memory and disk thread reads, raw and decoded, to check it
 //! against other tools and to record raw values for `core`'s tests. PawnIO
 //! needs administrator rights and `AMDFamily17.bin` beside this example's
 //! executable: `cargo run -p spectrack-platform --example sensors`.
 
 use spectrack_core::cpu::{self, CpuInput};
+use spectrack_core::disk;
 use spectrack_core::memory;
 use spectrack_core::reading::{Component, Kind, Reading};
 use spectrack_platform::SystemReader;
@@ -32,6 +33,14 @@ fn main() {
     print(cpu::readings(Component::first(Kind::Cpu), &input));
     let ram = Component::first(Kind::Memory);
     print(memory::readings(ram, report.memory.as_ref(), None));
+    for (index, sample) in report.disks.iter().enumerate() {
+        println!("{sample:?}");
+        let component = Component {
+            kind: Kind::Disk,
+            index: index as u8,
+        };
+        print(disk::readings(component, sample));
+    }
 }
 
 fn print(readings: Vec<Reading>) {

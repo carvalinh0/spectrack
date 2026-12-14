@@ -6,6 +6,7 @@ mod adapters;
 mod amd_sensors;
 mod counters;
 mod cpuid;
+mod disks;
 mod elevation;
 mod foreground;
 mod gpu_counters;

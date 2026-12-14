@@ -4,12 +4,14 @@
 //! Frames come from PresentMon, for the program whose window has the focus.
 //! NVIDIA GPUs come from NVML and Windows' GPU counters, read on their own
 //! thread. The CPU and memory come from Windows' counters and, for Zen CPUs,
-//! PawnIO's AMDFamily17 module, read on another thread. F10 opens the
+//! PawnIO's AMDFamily17 module, read on another thread with the disks'
+//! temperatures from Windows' storage queries. F10 opens the
 //! settings menu. Until the tray icon (step 5), closing the console ends the
 //! program.
 
 use spectrack_core::capture::{Capture, ProcessSummary};
 use spectrack_core::cpu::{self, CpuInput};
+use spectrack_core::disk;
 use spectrack_core::frames::Lows;
 use spectrack_core::gpu::{self, GpuInput};
 use spectrack_core::i18n::{Language, Texts};
@@ -307,7 +309,7 @@ fn frame_readings(
     ]
 }
 
-/// Frames of the program in focus, the CPU, the GPUs and memory.
+/// Frames of the program in focus, the CPU, the GPUs, memory and disks.
 fn snapshot(frames: &Frames, gpus: &GpuReader, system: &SystemReader, lows: Lows) -> Snapshot {
     let summary = frames.summary(lows);
     let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
@@ -354,6 +356,14 @@ fn snapshot(frames: &Frames, gpus: &GpuReader, system: &SystemReader, lows: Lows
         cpu::display_name(&report.cpu.brand),
     )];
     names.extend(gpu_names);
+    for (index, sample) in report.disks.iter().enumerate() {
+        let component = Component {
+            kind: Kind::Disk,
+            index: index as u8,
+        };
+        readings.extend(disk::readings(component, sample));
+        names.push((component, sample.name.clone()));
+    }
     names.extend(program.map(|name| (Component::first(Kind::Program), name.to_string())));
     Snapshot { names, readings }
 }

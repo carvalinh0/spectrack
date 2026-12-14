@@ -489,6 +489,7 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Cpu => texts.get("overlay.cpu"),
         Kind::Gpu => texts.get("overlay.gpu"),
         Kind::Memory => texts.get("overlay.ram"),
+        Kind::Disk => texts.get("overlay.disk"),
         Kind::Program => texts.get("overlay.program"),
         Kind::Spectrack => texts.get("overlay.spectrack"),
     }
@@ -644,8 +645,9 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         Kind::Cpu => theme.cpu,
         Kind::Gpu => theme.gpu,
         Kind::Memory => theme.ram,
-        // Text only: no line or graph is offered for them.
-        Kind::Program | Kind::Spectrack => theme.value,
+        // Disks have no accent in `infos.png`; program texts take no line
+        // or graph.
+        Kind::Disk | Kind::Program | Kind::Spectrack => theme.value,
     }
 }
 
@@ -1199,7 +1201,7 @@ mod tests {
     fn program_info_shows_its_name_then_labeled_text_rows() {
         let snapshot = with_program_info();
         let mut layout = Layout::default();
-        for block in &mut layout.blocks[4..] {
+        for block in &mut layout.blocks[5..] {
             block.items.iter_mut().for_each(|item| item.shown = true);
         }
         let shown = screen_of(&snapshot, &layout);
@@ -1215,7 +1217,7 @@ mod tests {
             assert!(text.starts_with(&format!("{label} ")), "{text}");
             assert!(text.ends_with(&format!(" {value}")), "{text}");
         }
-        layout.blocks[4].title = Title::Name;
+        layout.blocks[5].title = Title::Name;
         assert_eq!(row(&screen_of(&snapshot, &layout), 10), "Cyberpunk 2077");
     }
 
