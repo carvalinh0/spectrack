@@ -1,8 +1,14 @@
-//! Text pasted into the menu with Ctrl+V, such as a theme's link.
+//! Text pasted into the menu with Ctrl+V, such as a theme's link, and
+//! the lines the Info tab copies.
 
 use std::ptr::null_mut;
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 
 /// Windows' UTF-16 text format (`CF_UNICODETEXT`).
 const UNICODE_TEXT: u32 = 13;
@@ -31,5 +37,34 @@ pub fn clipboard_text() -> Option<String> {
         }
         CloseClipboard();
         text
+    }
+}
+
+/// Puts `text` on the clipboard, for the Info tab's Copy; `false` when
+/// another program has the clipboard open.
+pub fn set_clipboard_text(text: &str) -> bool {
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // SAFETY: plain call; a null owner ties the clipboard to this task.
+    if unsafe { OpenClipboard(null_mut()) } == 0 {
+        return false;
+    }
+    // SAFETY: the clipboard is open until `CloseClipboard`. The block holds
+    // exactly `units`, copied while locked. Once `SetClipboardData` takes
+    // it, the system owns it; only when it refuses is it freed here.
+    unsafe {
+        EmptyClipboard();
+        let bytes = size_of_val(units.as_slice());
+        let data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        let target = GlobalLock(data).cast::<u16>();
+        let placed = !target.is_null() && {
+            std::ptr::copy_nonoverlapping(units.as_ptr(), target, units.len());
+            GlobalUnlock(data);
+            !SetClipboardData(UNICODE_TEXT, data).is_null()
+        };
+        if !placed && !data.is_null() {
+            GlobalFree(data);
+        }
+        CloseClipboard();
+        placed
     }
 }

@@ -312,6 +312,14 @@ impl App for Spectrack {
                 self.import_theme(&source);
                 return true;
             }
+            Action::Copy(text) => {
+                let answer = match spectrack_platform::set_clipboard_text(&text) {
+                    true => "info.copied",
+                    false => "info.copy_failed",
+                };
+                menu.set_message(texts.get(answer).to_string());
+                return true;
+            }
             Action::Stay => {}
         }
         let changed = before.is_none_or(|before| before != *menu);

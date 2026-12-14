@@ -14,9 +14,10 @@ use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color, Style};
 use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
+use spectrack_core::format::MISSING;
 use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
-use spectrack_core::reading::{Component, Kind, Metric, Snapshot, Support};
+use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::{Anchor, FontChoice, ProfileName, Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
@@ -53,9 +54,10 @@ enum Tab {
     General,
     Stats,
     Profiles,
+    Info,
 }
 
-const TABS: [Tab; 3] = [Tab::General, Tab::Stats, Tab::Profiles];
+const TABS: [Tab; 4] = [Tab::General, Tab::Stats, Tab::Profiles, Tab::Info];
 
 impl Tab {
     fn rows(self, settings: &Settings) -> Vec<Row> {
@@ -96,6 +98,10 @@ impl Tab {
                 })
                 .chain([Row::Edit(Field::NewCategory)])
                 .collect(),
+            Tab::Info => info_lines(&layout.detected)
+                .into_iter()
+                .map(Row::Copy)
+                .collect(),
         }
     }
 
@@ -104,7 +110,121 @@ impl Tab {
             Tab::General => "menu.tab.general",
             Tab::Stats => "menu.tab.stats",
             Tab::Profiles => "menu.tab.profiles",
+            Tab::Info => "menu.tab.info",
         }
+    }
+}
+
+/// A line of the Info tab, which Enter copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Info {
+    /// A component of the system and the name it was detected by.
+    Name(Component),
+    /// Memory installed.
+    Ram,
+    /// A text reading of the program in focus or of Spectrack.
+    Text(Component, Metric),
+    /// Every line, then the metrics that could not be read, to paste when
+    /// asking for help.
+    All,
+}
+
+/// The system's components as detected, then the program in focus and
+/// Spectrack, then Copy all. A component detected once keeps its line, with
+/// `—` while it gives no name, so the list does not shift under the cursor.
+fn info_lines(detected: &[Component]) -> Vec<Info> {
+    let system = detected
+        .iter()
+        .filter_map(|&component| match component.kind {
+            Kind::Cpu | Kind::Gpu | Kind::Disk | Kind::Board | Kind::Battery => {
+                Some(Info::Name(component))
+            }
+            Kind::Memory => Some(Info::Ram),
+            _ => None,
+        });
+    let program = detected.iter().flat_map(|&component| match component.kind {
+        Kind::Program => [Metric::Executable, Metric::FileVersion, Metric::GraphicsApi]
+            .map(|metric| Info::Text(component, metric))
+            .to_vec(),
+        Kind::Spectrack => vec![Info::Text(component, Metric::FileVersion)],
+        _ => Vec::new(),
+    });
+    system.chain(program).chain([Info::All]).collect()
+}
+
+fn info_label(info: Info, layout: &Layout, texts: &Texts) -> String {
+    match info {
+        Info::Name(component) => component_label(component, layout, texts),
+        Info::Ram => texts.get("block.memory").to_string(),
+        Info::Text(component, metric) => metric_name(component, metric, texts),
+        Info::All => texts.get("info.copy_all").to_string(),
+    }
+}
+
+fn info_value(info: Info, snapshot: &Snapshot) -> String {
+    let value = match info {
+        Info::Name(component) => snapshot.name(component).map(str::to_string),
+        Info::Ram => {
+            let ram = snapshot.reading(Component::first(Kind::Memory), Metric::Memory);
+            match ram.and_then(|reading| reading.value.as_ref()) {
+                Some(Value::Ratio { total, .. }) => Some(format!("{total:.1} GB")),
+                _ => None,
+            }
+        }
+        Info::Text(component, metric) => match snapshot.reading(component, metric) {
+            Some(Reading {
+                value: Some(Value::Text(text)),
+                ..
+            }) => Some(text.clone()),
+            _ => None,
+        },
+        Info::All => return String::new(),
+    };
+    value.unwrap_or_else(|| MISSING.to_string())
+}
+
+/// What Enter on an Info line puts on the clipboard.
+fn info_copy(info: Info, layout: &Layout, snapshot: &Snapshot, texts: &Texts) -> String {
+    let line = |info| {
+        let label = info_label(info, layout, texts);
+        format!("{label}: {}", info_value(info, snapshot))
+    };
+    if info != Info::All {
+        return line(info);
+    }
+    let lines: Vec<String> = info_lines(&layout.detected)
+        .into_iter()
+        .filter(|info| *info != Info::All)
+        .map(line)
+        .collect();
+    let not_read: Vec<String> = snapshot
+        .readings
+        .iter()
+        .filter_map(|reading| {
+            let why = support_key(reading.support)?;
+            let component = component_label(reading.component, layout, texts);
+            let metric = metric_name(reading.component, reading.metric, texts);
+            Some(format!("{component} / {metric}: {}", texts.get(why)))
+        })
+        .collect();
+    let mut text = lines.join("\n");
+    if !not_read.is_empty() {
+        text += &format!(
+            "\n\n{}\n{}",
+            texts.get("info.not_read"),
+            not_read.join("\n")
+        );
+    }
+    text
+}
+
+/// Why a metric cannot be read; `None` when it can.
+fn support_key(support: Support) -> Option<&'static str> {
+    match support {
+        Support::Yes => None,
+        Support::Unsupported => Some("support.unsupported"),
+        Support::NeedsAdmin => Some("support.needs_admin"),
+        Support::NeedsPawnIo => Some("support.needs_pawnio"),
     }
 }
 
@@ -153,6 +273,7 @@ enum Row {
     Open(Target),
     Edit(Field),
     Do(Command),
+    Copy(Info),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +321,8 @@ pub enum Action {
     Close,
     /// Import the theme at this path or link, and answer with `set_message`.
     ImportTheme(String),
+    /// Put this text on the clipboard, and answer with `set_message`.
+    Copy(String),
 }
 
 /// Which tab and row are selected, the first row shown, the page open over
@@ -292,12 +415,14 @@ impl Menu {
             Input::Right if self.page.is_none() => {
                 self.select_tab((self.tab + 1).min(TABS.len() - 1));
             }
-            Input::Enter => self.activate(settings, snapshot),
+            Input::Enter => return self.activate(settings, snapshot, texts),
             Input::Escape if self.page.is_some() => self.page = None,
             Input::Escape => return Action::Close,
             Input::MoveUp => self.move_row(true, settings),
             Input::MoveDown => self.move_row(false, settings),
-            Input::Click { column, row } => self.click(column, row, settings, snapshot, texts),
+            Input::Click { column, row } => {
+                return self.click(column, row, settings, snapshot, texts);
+            }
             Input::Hover { row, .. } => {
                 if let Some(index) = self.row_at(row, settings) {
                     *self.cursor() = index;
@@ -563,9 +688,10 @@ impl Menu {
         ROWS_TOP + (self.position() - self.first_shown()) as u16
     }
 
-    fn activate(&mut self, settings: &mut Settings, snapshot: &Snapshot) {
+    fn activate(&mut self, settings: &mut Settings, snapshot: &Snapshot, texts: &Texts) -> Action {
         let layout = &settings.layout;
         match self.selected(settings) {
+            Row::Copy(info) => return Action::Copy(info_copy(info, layout, snapshot, texts)),
             Row::Setting(_) => self.choosing = Some(Box::new(settings.clone())),
             row @ Row::Open(target) => {
                 let readable = support(row, layout, snapshot) == Support::Yes;
@@ -581,6 +707,7 @@ impl Menu {
             Row::Edit(field) => self.editing = Some(field_text(field, settings)),
             Row::Do(command) => self.run(command, settings),
         }
+        Action::Stay
     }
 
     /// Adds, deletes or puts a profile in use, then goes back to the list,
@@ -651,18 +778,21 @@ impl Menu {
         settings: &mut Settings,
         snapshot: &Snapshot,
         texts: &Texts,
-    ) {
+    ) -> Action {
         if row == 0 {
             if let Some(tab) = tab_spans(texts).iter().position(|s| s.contains(&column)) {
                 self.select_tab(tab);
             }
-            return;
+            return Action::Stay;
         }
         match self.row_at(row, settings) {
-            Some(index) if index == self.position() => self.activate(settings, snapshot),
+            Some(index) if index == self.position() => {
+                return self.activate(settings, snapshot, texts);
+            }
             Some(index) => *self.cursor() = index,
             None => {}
         }
+        Action::Stay
     }
 
     /// The list or page row drawn at screen row `row`, if any.
@@ -708,6 +838,7 @@ impl Menu {
             (None, None, Tab::Stats) => "menu.footer.stats",
             (None, None, Tab::Profiles) => "menu.footer.profiles",
             (None, None, Tab::General) => "menu.footer",
+            (None, None, Tab::Info) => "menu.footer.info",
         }
     }
 
@@ -956,6 +1087,7 @@ fn label(row: Row, settings: &Settings, texts: &Texts) -> String {
             return format!("  {}", item_name(item_of(layout, block, item), texts));
         }
         Row::Open(Target::Add(_)) => return "  [ + ]".to_string(),
+        Row::Copy(info) => return info_label(info, layout, texts),
         Row::Open(Target::Profile(profile)) => return profile_name(settings, profile, texts),
         Row::Edit(Field::NewCategory | Field::NewProfile) => return "[ + ]".to_string(),
         Row::Edit(Field::ImportTheme) => "setting.import_theme".to_string(),
@@ -1045,6 +1177,12 @@ fn item_name(item: &Item, texts: &Texts) -> String {
         (Some(label), Kind::Bridge) => label.clone(),
         _ => texts.get(&item_key(item)).to_string(),
     }
+}
+
+/// A metric's name as the Statistics tab gives it, for a reading that is
+/// not in the layout.
+fn metric_name(component: Component, metric: Metric, texts: &Texts) -> String {
+    item_name(&Item::new(component, metric, Graph::None), texts)
 }
 
 /// An item's label names its component too, since a metric such as usage
@@ -1172,6 +1310,8 @@ fn description_key(row: Row, layout: &Layout, snapshot: &Snapshot) -> &'static s
         Row::Edit(Field::NewProfile) => "description.new_profile",
         Row::Edit(Field::ImportTheme) => "description.import_theme",
         Row::Open(Target::Add(_)) => "description.add_metric",
+        Row::Copy(Info::All) => "description.copy_all",
+        Row::Copy(_) => "description.copy_line",
         Row::Open(Target::Profile(_)) => "description.profile",
         Row::Do(Command::Add(..)) => "description.pick",
         Row::Do(Command::UseProfile(_)) => "description.use_profile",
@@ -1235,6 +1375,7 @@ fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> S
             None => color_value(None, texts),
         },
         Row::Open(Target::Add(_)) => texts.get("menu.add_metric").to_string(),
+        Row::Copy(info) => info_value(info, snapshot),
         Row::Edit(Field::NewCategory) => texts.get("menu.new_category").to_string(),
         Row::Edit(Field::NewProfile) => texts.get("menu.new_profile").to_string(),
         Row::Edit(Field::ImportTheme) => texts.get("value.import_theme").to_string(),
@@ -1394,7 +1535,7 @@ mod tests {
     use super::*;
     use spectrack_core::bridge::BridgeSensor;
     use spectrack_core::i18n::Language;
-    use spectrack_core::reading::{Component, Reading};
+    use spectrack_core::reading::{Component, Reading, Value};
 
     fn texts() -> Texts {
         Texts::load(Language::En)
@@ -1478,8 +1619,85 @@ mod tests {
         assert_eq!((menu.tab, menu.row), (0, 13));
         press(&mut menu, &mut settings, &[Input::Left]);
         assert_eq!((menu.tab, menu.row), (0, 13));
-        press(&mut menu, &mut settings, &[Input::Right; 3]);
-        assert_eq!((menu.tab, menu.row), (2, 0));
+        press(&mut menu, &mut settings, &[Input::Right; 4]);
+        assert_eq!((menu.tab, menu.row), (3, 0));
+        assert_eq!(settings, Settings::default());
+    }
+
+    /// The GPU named, the program's executable read, and one CPU sensor
+    /// that needs PawnIO beside the readable ones.
+    fn info_snapshot() -> Snapshot {
+        let mut snapshot = readable();
+        let gpu = Component::first(Kind::Gpu);
+        snapshot.names.push((gpu, "GeForce RTX 4070 SUPER".into()));
+        let mut set = |kind, metric, support, value| {
+            let component = Component::first(kind);
+            let reading = snapshot
+                .readings
+                .iter_mut()
+                .find(|r| r.component == component && r.metric == metric)
+                .expect("in the default layout");
+            (reading.support, reading.value) = (support, value);
+        };
+        let executable = Some(Value::Text("game.exe".into()));
+        set(Kind::Program, Metric::Executable, Support::Yes, executable);
+        set(
+            Kind::Cpu,
+            Metric::CcdTemperature,
+            Support::NeedsPawnIo,
+            None,
+        );
+        snapshot
+    }
+
+    #[test]
+    fn the_info_tab_shows_the_system_and_the_program_in_focus() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let snapshot = info_snapshot();
+        press_with(&mut menu, &mut settings, &snapshot, &[Input::Right; 3]);
+        let screen = screen_of(&menu, &settings, &snapshot);
+        let expected = [
+            "CPU",
+            "GPU",
+            "RAM",
+            "Disk",
+            "Motherboard",
+            "Bluetooth battery",
+            "Executable",
+            "File version",
+            "Graphics API",
+            "Spectrack version",
+            "Copy all",
+        ];
+        assert_eq!(labels(&screen, expected.len() as u16), expected);
+        assert!(row(&screen, ROWS_TOP + 1).ends_with("GeForce RTX 4070 SUPER"));
+        assert!(row(&screen, ROWS_TOP + 6).ends_with("game.exe"));
+        assert!(row(&screen, ROWS_TOP + 7).ends_with('—'));
+    }
+
+    #[test]
+    fn the_info_tab_copies_a_line_or_everything_with_what_was_not_read() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let snapshot = info_snapshot();
+        let keys = [Input::Right, Input::Right, Input::Right, Input::Down];
+        press_with(&mut menu, &mut settings, &snapshot, &keys);
+        let action = press_with(&mut menu, &mut settings, &snapshot, &[Input::Enter]);
+        assert_eq!(action, Action::Copy("GPU: GeForce RTX 4070 SUPER".into()));
+        let keys = [Input::Down; 20];
+        press_with(&mut menu, &mut settings, &snapshot, &keys);
+        let Action::Copy(all) = press_with(&mut menu, &mut settings, &snapshot, &[Input::Enter])
+        else {
+            panic!("Copy all copies");
+        };
+        assert!(
+            all.starts_with("CPU: —\nGPU: GeForce RTX 4070 SUPER\n"),
+            "{all}"
+        );
+        assert!(all.contains("\nExecutable: game.exe\n"), "{all}");
+        let not_read =
+            "\n\nNot read\nCPU / Temperature per CCD: needs administrator and the PawnIO driver";
+        assert!(all.ends_with(not_read), "{all}");
+        assert!(!all.contains("CPU usage"), "{all}");
         assert_eq!(settings, Settings::default());
     }
 
@@ -1849,7 +2067,7 @@ mod tests {
         let theme = Theme::default();
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
-        assert!(row(&screen, 0).ends_with("[General]   Statistics    Profiles"));
+        assert!(row(&screen, 0).ends_with("[General]   Statistics    Profiles    Info"));
         assert!(row(&screen, 1).ends_with("1/14"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
@@ -2418,12 +2636,12 @@ mod tests {
         let texts = Texts::load(Language::ZhCn);
         let mut menu = Menu::default();
         let (settings, snapshot) = (Settings::default(), readable());
-        for _ in 0..2 {
+        for _ in 0..3 {
             menu.handle(Input::Right, &mut Settings::default(), &snapshot, &texts);
         }
         let screen = menu.screen(&settings, &snapshot, &Theme::default(), &texts);
         assert_eq!(screen.buffer[(WIDTH - 2, 0)].symbol(), "]");
-        assert_eq!(screen.buffer[(WIDTH - 10, 0)].symbol(), "配");
+        assert_eq!(screen.buffer[(WIDTH - 6, 0)].symbol(), "信");
     }
 
     #[test]
