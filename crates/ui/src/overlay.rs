@@ -494,6 +494,7 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Kernel => texts.get("overlay.kernel"),
         Kind::Board => texts.get("overlay.board"),
         Kind::Windows => texts.get("overlay.windows"),
+        Kind::Battery => texts.get("overlay.battery"),
         Kind::Bridge => texts.get("overlay.bridge"),
         Kind::Program => texts.get("overlay.program"),
         Kind::Spectrack => texts.get("overlay.spectrack"),
@@ -723,6 +724,7 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         | Kind::Kernel
         | Kind::Board
         | Kind::Windows
+        | Kind::Battery
         | Kind::Bridge
         | Kind::Program
         | Kind::Spectrack => theme.value,
@@ -1296,7 +1298,7 @@ mod tests {
             assert!(text.starts_with(&format!("{label} ")), "{text}");
             assert!(text.ends_with(&format!(" {value}")), "{text}");
         }
-        layout.blocks[9].title = Title::Name;
+        layout.blocks[10].title = Title::Name;
         assert_eq!(row(&screen_of(&snapshot, &layout), 10), "Cyberpunk 2077");
     }
 

@@ -2,10 +2,12 @@
 //! list and reading an MSR on every hardware thread take a few
 //! milliseconds, pinning to each thread must not move the drawing, and a
 //! drive may take its time to answer. Windows' own counters and the sensors
-//! HWiNFO or AIDA64 share are read here too, at the same pace. Each
-//! request names the program in focus, for its TCP connections.
+//! HWiNFO or AIDA64 share and Bluetooth charges are read here too, at the
+//! same pace. Each request names the program in focus, for its TCP
+//! connections.
 
 use crate::amd_sensors::AmdSensors;
+use crate::bluetooth::Batteries;
 use crate::bridge;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
@@ -14,6 +16,7 @@ use crate::smbus::Dimms;
 use crate::super_io::SuperIo;
 use crate::system_memory::memory_sample;
 use crate::tcp_stats::TcpStats;
+use spectrack_core::battery::BatterySample;
 use spectrack_core::board::BoardSample;
 use spectrack_core::bridge::BridgeSensor;
 use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
@@ -54,6 +57,8 @@ pub struct SystemReport {
     pub windows: Option<Vec<Vec<CounterValue>>>,
     /// Every sensor HWiNFO and AIDA64 share, none when neither runs.
     pub bridge: Vec<BridgeSensor>,
+    /// Each paired Bluetooth device that reports its charge.
+    pub batteries: Vec<BatterySample>,
 }
 
 impl Default for SystemReport {
@@ -70,6 +75,7 @@ impl Default for SystemReport {
             dimms: Err(Support::Unsupported),
             windows: None,
             bridge: Vec::new(),
+            batteries: Vec::new(),
         }
     }
 }
@@ -118,6 +124,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let disks = Disk::all();
     let board = SuperIo::open();
     let dimms = Dimms::open();
+    let batteries = Batteries::find();
     let mut previous: Option<(AmdRegisters, Instant)> = None;
     let (mut tcp, mut tcp_before, mut game) = (TcpStats::default(), Vec::new(), None);
     loop {
@@ -158,6 +165,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
             dimms: dimms.as_ref().map(Dimms::read).map_err(|support| *support),
             windows: windows_counters.as_mut().and_then(CounterQuery::collect),
             bridge: bridge::read(),
+            batteries: batteries.read(),
         };
         if reports.send(report).is_err() {
             return;

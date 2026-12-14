@@ -4,6 +4,7 @@
 
 mod adapters;
 mod amd_sensors;
+mod bluetooth;
 mod bridge;
 mod counters;
 mod cpuid;

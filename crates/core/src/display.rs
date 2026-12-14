@@ -387,6 +387,11 @@ impl Default for Layout {
             block(Kind::Kernel, &|c| KERNEL_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Board, &|c| BOARD_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Windows, &|c| WINDOWS_ITEMS.map(|m| text(c, m)).into()),
+            // A device is known by its name, such as "MX Master 3S".
+            Block {
+                title: Title::Name,
+                ..block(Kind::Battery, &|c| vec![text(c, Metric::Battery)])
+            },
             block(Kind::Program, &|c| {
                 vec![
                     text(c, Metric::Executable),
@@ -417,7 +422,8 @@ mod tests {
         + NETWORK_ITEMS.len()
         + KERNEL_ITEMS.len()
         + BOARD_ITEMS.len()
-        + WINDOWS_ITEMS.len();
+        + WINDOWS_ITEMS.len()
+        + 1;
 
     #[test]
     fn default_shows_the_reference_metrics_once_each() {
@@ -444,6 +450,7 @@ mod tests {
                 Kind::Kernel,
                 Kind::Board,
                 Kind::Windows,
+                Kind::Battery,
                 Kind::Program,
                 Kind::Spectrack
             ]
@@ -477,6 +484,7 @@ mod tests {
         expected.extend(KERNEL_ITEMS);
         expected.extend(BOARD_ITEMS);
         expected.extend(WINDOWS_ITEMS);
+        expected.push(Metric::Battery);
         expected.extend([
             Metric::Executable,
             Metric::FileVersion,
@@ -510,6 +518,7 @@ mod tests {
                 first(Kind::Kernel),
                 first(Kind::Board),
                 first(Kind::Windows),
+                first(Kind::Battery),
                 first(Kind::Program),
                 first(Kind::Spectrack)
             ]
