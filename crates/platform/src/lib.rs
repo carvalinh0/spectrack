@@ -3,6 +3,7 @@
 //! workspace stays portable.
 
 mod adapters;
+mod adlx;
 mod amd_sensors;
 mod bluetooth;
 mod bridge;
@@ -13,6 +14,7 @@ mod elevation;
 mod foreground;
 mod gpu_counters;
 mod gpu_reader;
+mod igcl;
 mod intel_sensors;
 mod kernel_trace;
 mod layered_window;

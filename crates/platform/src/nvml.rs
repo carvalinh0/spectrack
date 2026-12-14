@@ -226,6 +226,7 @@ impl Nvml {
             // From NVAPI, which `gpu_reader` adds.
             thermal_sensors: Vec::new(),
             core_microvolts: None,
+            hotspot_c: None,
         }
     }
 }
@@ -241,8 +242,9 @@ impl Drop for Nvml {
 }
 
 /// # Safety
-/// `F` must be the `extern "C"` function pointer type `name` has in nvml.h.
-unsafe fn symbol<F: Copy>(module: HMODULE, name: &CStr) -> Option<F> {
+/// `F` must be the function pointer type `name` has in its library's header
+/// (nvml.h here; ADLX's and IGCL's headers in their modules).
+pub(crate) unsafe fn symbol<F: Copy>(module: HMODULE, name: &CStr) -> Option<F> {
     const { assert!(size_of::<F>() == size_of::<usize>()) };
     // SAFETY: `name` is null-terminated; the caller vouches for `F`.
     unsafe {
