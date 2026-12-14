@@ -39,8 +39,11 @@ foreach ($module in 'AMDFamily17', 'RyzenSMU', 'LpcIO', 'SmbusPIIX4', 'IntelMSR'
 Copy-Item "$modules/COPYING" "$thirdParty/licenses/PawnIO.Modules-COPYING"
 
 # No prebuilt cargo-packager exists for Windows; the release jobs cache ~/.cargo/bin.
+# The output is made a string first: with cargo-packager missing it is an
+# empty collection, and -notmatch on one is empty too, that is, false, so
+# the install was skipped (release of v2026.1.0, run 49412129558).
 $packager = '0.11.8'
-if ((cargo packager --version 2>$null) -notmatch [regex]::Escape($packager)) {
+if ("$(cargo packager --version 2>$null)" -notmatch [regex]::Escape($packager)) {
     cargo install cargo-packager --version $packager --locked
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
