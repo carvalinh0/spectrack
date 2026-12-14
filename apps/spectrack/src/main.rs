@@ -3,19 +3,24 @@
 //!
 //! Frames come from PresentMon, for the program whose window has the focus.
 //! NVIDIA GPUs come from NVML and Windows' GPU counters, read on their own
-//! thread. The CPU and memory values are still fixed samples until their
-//! sensors land (steps 4c to 4e). F10 opens the settings menu. Until the
-//! tray icon (step 5), closing the console ends the program.
+//! thread. The CPU and memory come from Windows' counters and, for Zen CPUs,
+//! PawnIO's AMDFamily17 module, read on another thread. F10 opens the
+//! settings menu. Until the tray icon (step 5), closing the console ends the
+//! program.
 
 use spectrack_core::capture::{Capture, ProcessSummary};
+use spectrack_core::cpu::{self, CpuInput};
 use spectrack_core::frames::Lows;
 use spectrack_core::gpu::{self, GpuInput};
 use spectrack_core::i18n::{Language, Texts};
+use spectrack_core::memory;
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
 use spectrack_core::theme::Theme;
-use spectrack_platform::{App, Event, Frame, FramesStatus, GpuReader, Image, Key, PresentMon};
+use spectrack_platform::{
+    App, Event, Frame, FramesStatus, GpuReader, Image, Key, PresentMon, SystemReader,
+};
 use spectrack_render::{Fonts, Opacity};
 use spectrack_ui::{Action, Input, Menu, Screen};
 
@@ -33,14 +38,19 @@ fn main() -> std::io::Result<()> {
     match spectrack_platform::relaunch_elevated() {
         Ok(true) => return Ok(()),
         Ok(false) => {}
-        // Frames then show as needing administrator rights.
-        Err(error) => eprintln!("Running without administrator rights: {error}"),
+        // Without the rights nearly nothing can be read (2026-12-14).
+        Err(error) => {
+            let language = Language::from_locale_name(&spectrack_platform::user_language());
+            spectrack_platform::alert(Texts::load(language).get("error.needs_admin"));
+            return Err(error);
+        }
     }
     let mut frames = Frames::start();
     frames.update();
     let gpus = GpuReader::start();
+    let system = SystemReader::start();
     let mut settings = Settings::default();
-    let snapshot = snapshot(&frames, &gpus, settings.lows);
+    let snapshot = snapshot(&frames, &gpus, &system, settings.lows);
     settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
         settings,
@@ -49,6 +59,7 @@ fn main() -> std::io::Result<()> {
         fonts: Fonts::embedded(),
         frames,
         gpus,
+        system,
         snapshot,
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
@@ -63,6 +74,7 @@ struct Spectrack {
     fonts: Fonts,
     frames: Frames,
     gpus: GpuReader,
+    system: SystemReader,
     /// Rebuilt each frame from `frames`, so the lows follow the setting.
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
@@ -71,7 +83,7 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
-        self.snapshot = snapshot(&self.frames, &self.gpus, self.settings.lows);
+        self.snapshot = snapshot(&self.frames, &self.gpus, &self.system, self.settings.lows);
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -107,6 +119,7 @@ impl App for Spectrack {
             Event::Tick => {
                 self.frames.update();
                 self.gpus.update();
+                self.system.update();
                 return true;
             }
             Event::MenuKey => {
@@ -294,9 +307,8 @@ fn frame_readings(
     ]
 }
 
-/// Frames of the program in focus, the GPUs, and fixed samples for the
-/// sensors that are not read yet.
-fn snapshot(frames: &Frames, gpus: &GpuReader, lows: Lows) -> Snapshot {
+/// Frames of the program in focus, the CPU, the GPUs and memory.
+fn snapshot(frames: &Frames, gpus: &GpuReader, system: &SystemReader, lows: Lows) -> Snapshot {
     let summary = frames.summary(lows);
     let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
         component: Component::first(kind),
@@ -305,37 +317,26 @@ fn snapshot(frames: &Frames, gpus: &GpuReader, lows: Lows) -> Snapshot {
         value,
         history: Vec::new(),
     };
-    let number = |kind: Kind, metric: Metric, value: Option<f32>| {
-        reading(kind, metric, value.map(Value::Number))
-    };
-    let memory = |kind: Kind, used: f32, total: f32, part: Option<f32>| {
-        reading(
-            kind,
-            Metric::Memory,
-            Some(Value::Ratio { used, total, part }),
-        )
-    };
+
     let text = |kind: Kind, metric: Metric, text: Option<&str>| {
         reading(kind, metric, text.map(|text| Value::Text(text.to_string())))
     };
     let program = summary.as_ref().map(|s| s.application.as_str());
     let mut readings = frame_readings(summary.as_ref(), frames.history(), frames.support);
-    readings.extend([
-        number(Kind::Cpu, Metric::Usage, Some(37.0)),
-        number(Kind::Cpu, Metric::Temperature, Some(62.0)),
-        reading(
-            Kind::Cpu,
-            Metric::ThreadUsage,
-            Some(Value::List(vec![
-                88.0, 72.0, 64.0, 51.0, 47.0, 40.0, 36.0, 33.0, 29.0, 24.0, 18.0, 15.0, 11.0, 8.0,
-                5.0, 2.0,
-            ])),
-        ),
-    ]);
+    let report = system.report();
+    let cpu_input = CpuInput {
+        counters: report.counters.as_ref(),
+        sensors: &report.sensors,
+    };
+    readings.extend(cpu::readings(Component::first(Kind::Cpu), &cpu_input));
     let (gpu_readings, gpu_names) = gpu_readings(gpus, frames.process_id);
     readings.extend(gpu_readings);
+    readings.extend(memory::readings(
+        Component::first(Kind::Memory),
+        report.memory.as_ref(),
+        frames.process_id,
+    ));
     readings.extend([
-        memory(Kind::Memory, 14.2, 31.9, None),
         text(Kind::Program, Metric::Executable, program),
         text(
             Kind::Program,
@@ -348,7 +349,10 @@ fn snapshot(frames: &Frames, gpus: &GpuReader, lows: Lows) -> Snapshot {
             Some(env!("CARGO_PKG_VERSION")),
         ),
     ]);
-    let mut names = vec![(Component::first(Kind::Cpu), "AMD Ryzen 7 9800X3D".into())];
+    let mut names = vec![(
+        Component::first(Kind::Cpu),
+        cpu::display_name(&report.cpu.brand),
+    )];
     names.extend(gpu_names);
     names.extend(program.map(|name| (Component::first(Kind::Program), name.to_string())));
     Snapshot { names, readings }
