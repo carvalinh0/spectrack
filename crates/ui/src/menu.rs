@@ -17,7 +17,7 @@ use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
 use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Component, Kind, Metric, Snapshot, Support};
-use spectrack_core::settings::{Anchor, ProfileName, Setting, Settings};
+use spectrack_core::settings::{Anchor, FontChoice, ProfileName, Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
 use std::ops::Range;
@@ -72,6 +72,8 @@ impl Tab {
                 Row::Setting(Setting::MenuKey),
                 Row::Setting(Setting::HideKey),
                 Row::Setting(Setting::Anchor),
+                Row::Setting(Setting::Theme),
+                Row::Setting(Setting::Font),
             ],
             Tab::Profiles => (0..settings.profiles.len())
                 .map(|profile| Row::Open(Target::Profile(profile)))
@@ -208,9 +210,23 @@ pub struct Menu {
     /// Typed in a [ + ] list, and the metrics it found.
     search: String,
     found: Vec<(Component, Metric)>,
+    /// The imported themes and the monospaced fonts installed, by name, as
+    /// they were when the menu opened.
+    themes: Vec<String>,
+    fonts: Vec<String>,
 }
 
 impl Menu {
+    /// The menu as it opens, offering these imported themes and installed
+    /// fonts besides the built-in ones.
+    pub fn new(themes: Vec<String>, fonts: Vec<String>) -> Self {
+        Self {
+            themes,
+            fonts,
+            ..Self::default()
+        }
+    }
+
     /// Up and Down move between rows, Left and Right between tabs, both
     /// stopping at the ends; Enter acts on the selected row and Esc goes back
     /// one level. A click selects a tab or a row, and a click on the selected
@@ -510,7 +526,11 @@ impl Menu {
             Input::Enter => return self.choosing.take().is_some(),
             _ => return true,
         };
-        settings.step(setting, forward);
+        match setting {
+            Setting::Theme => settings.step_theme(&self.themes, forward),
+            Setting::Font => settings.step_font(&self.fonts, forward),
+            _ => settings.step(setting, forward),
+        }
         true
     }
 
@@ -933,6 +953,8 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::MenuKey => "setting.menu_key",
         Setting::HideKey => "setting.hide_key",
         Setting::Anchor => "setting.anchor",
+        Setting::Theme => "setting.theme",
+        Setting::Font => "setting.font",
         Setting::Lows => "setting.lows",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
@@ -1145,6 +1167,8 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::MenuKey => "setting.menu_key.description",
         Setting::HideKey => "setting.hide_key.description",
         Setting::Anchor => "setting.anchor.description",
+        Setting::Theme => "setting.theme.description",
+        Setting::Font => "setting.font.description",
         Setting::Lows => "setting.lows.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
@@ -1204,6 +1228,15 @@ fn block_value(block: usize, layout: &Layout, snapshot: &Snapshot, texts: &Texts
     }
 }
 
+/// Font names are not translated.
+fn font_value(font: &FontChoice) -> String {
+    match font {
+        FontChoice::TerminusBold => "Terminus Bold".to_string(),
+        FontChoice::TerminusNormal => "Terminus".to_string(),
+        FontChoice::Installed(name) => name.clone(),
+    }
+}
+
 fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String {
     let layout = &settings.layout;
     let key = match setting {
@@ -1227,6 +1260,11 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
             Lows::Percentile => "lows.percentile".to_string(),
             Lows::AverageOfWorst => "lows.average_of_worst".to_string(),
         },
+        Setting::Theme => match &settings.theme {
+            Some(name) => return name.clone(),
+            None => "value.built_in_theme".to_string(),
+        },
+        Setting::Font => return font_value(&settings.font),
         Setting::Shown { block, item } => return on_off(item_of(layout, block, item).shown, texts),
         Setting::Graph { block, item } => graph_key(item_of(layout, block, item).graph),
         Setting::Size { block, item } => size_key(item_of(layout, block, item).size),
@@ -1387,17 +1425,17 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
-        press(&mut menu, &mut settings, &[Input::Down; 12]);
-        assert_eq!((menu.tab, menu.row), (0, 10));
+        press(&mut menu, &mut settings, &[Input::Down; 14]);
+        assert_eq!((menu.tab, menu.row), (0, 12));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 10));
+        assert_eq!((menu.tab, menu.row), (0, 12));
         press(&mut menu, &mut settings, &[Input::Right; 3]);
         assert_eq!((menu.tab, menu.row), (2, 0));
         assert_eq!(settings, Settings::default());
     }
 
     #[test]
-    fn the_last_general_row_anchors_the_overlay_to_the_window_or_the_monitor() {
+    fn a_general_row_anchors_the_overlay_to_the_window_or_the_monitor() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Down; 10]);
         let screen = screen_of(&menu, &settings, &readable());
@@ -1409,6 +1447,29 @@ mod tests {
             &[Input::Enter, Input::Right, Input::Enter],
         );
         assert_eq!(settings.anchor, Anchor::Monitor);
+    }
+
+    #[test]
+    fn the_theme_and_font_rows_offer_the_lists_the_menu_opened_with() {
+        let mut menu = Menu::new(vec!["Night".into()], vec!["Consolas".into()]);
+        let mut settings = Settings::default();
+        press(&mut menu, &mut settings, &[Input::Down; 11]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 11).starts_with("  Theme"));
+        assert!(row(&screen, ROWS_TOP + 11).ends_with("built-in"));
+        assert!(row(&screen, ROWS_TOP + 12).ends_with("Terminus Bold"));
+        let choose = [Input::Enter, Input::Right, Input::Enter];
+        press(&mut menu, &mut settings, &choose);
+        assert_eq!(settings.theme.as_deref(), Some("Night"));
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Down, Input::Enter, Input::Right],
+        );
+        press(&mut menu, &mut settings, &choose[1..]);
+        assert_eq!(settings.font, FontChoice::Installed("Consolas".into()));
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 12).ends_with("Consolas"));
     }
 
     #[test]
@@ -1713,7 +1774,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics    Profiles"));
-        assert!(row(&screen, 1).ends_with("1/11"));
+        assert!(row(&screen, 1).ends_with("1/13"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
