@@ -166,10 +166,19 @@ impl SharedLock {
         if status != WAIT_OBJECT_0 && status != WAIT_ABANDONED {
             return None;
         }
-        let value = read();
-        // SAFETY: this thread owns the mutex since the wait above.
+        // Released also when `read` panics, so another program's reads go on.
+        let _held = Held(self.0);
+        Some(read())
+    }
+}
+
+/// A mutex this thread took, released when dropped.
+struct Held(HANDLE);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: this thread owns the mutex since the wait in `hold`.
         unsafe { ReleaseMutex(self.0) };
-        Some(value)
     }
 }
 

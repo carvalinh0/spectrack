@@ -1,7 +1,7 @@
 //! Where the settings are kept between runs: `%APPDATA%\Spectrack\config.json`,
 //! in the roaming folder Windows keeps with the user's profile.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// `None` when Windows gives no `%APPDATA%`; the settings then last only
@@ -20,14 +20,20 @@ pub fn read_config(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Writes a temporary file and renames it over the old one, so a crash or
-/// a full disk mid-write leaves the old file whole.
+/// Writes a temporary file, flushes it to disk and renames it over the old
+/// one, so a crash or a full disk mid-write leaves the old file whole. A
+/// power loss right after the rename can still lose the rename itself,
+/// leaving the old file.
 pub fn write_config(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, text)?;
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    // Unflushed, a power loss could keep the new name over an empty file.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&temporary, path)
 }
 

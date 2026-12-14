@@ -3,6 +3,7 @@
 //! SMART alike), so no command is sent to a drive by us.
 
 use spectrack_core::disk::{self, DiskSample};
+use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -25,6 +26,9 @@ pub struct Disk {
     handle: HANDLE,
     number: u32,
     name: String,
+    /// Whether the NVMe log answered, once one of the two queries did: a
+    /// SATA drive is then not asked for an NVMe log at every update.
+    nvme: Cell<Option<bool>>,
 }
 
 impl Disk {
@@ -58,6 +62,7 @@ impl Disk {
             handle,
             number,
             name: String::new(),
+            nvme: Cell::new(None),
         };
         disk.name = disk
             .query(StorageDeviceProperty)
@@ -69,18 +74,34 @@ impl Disk {
     /// NVMe drives' own log first, then the generic query, which SATA
     /// drives answer from SMART.
     pub fn read(&self) -> DiskSample {
-        let nvme = self
-            .control(&nvme_log_query(), NVME_LOG_QUERY_BYTES)
-            .map(|bytes| disk::temperatures_from_nvme_log(&bytes));
-        let temperatures = nvme.or_else(|| {
-            self.query(StorageDeviceTemperatureProperty)
-                .map(|bytes| disk::temperatures_from_descriptor(&bytes))
-        });
+        let temperatures = match self.nvme.get() {
+            Some(true) => self.nvme_temperatures(),
+            Some(false) => self.generic_temperatures(),
+            None => {
+                let nvme = self.nvme_temperatures();
+                let found = nvme.is_some();
+                let temperatures = nvme.or_else(|| self.generic_temperatures());
+                if temperatures.is_some() {
+                    self.nvme.set(Some(found));
+                }
+                temperatures
+            }
+        };
         DiskSample {
             name: self.name.clone(),
             number: self.number,
             temperatures,
         }
+    }
+
+    fn nvme_temperatures(&self) -> Option<Vec<i16>> {
+        self.control(&nvme_log_query(), NVME_LOG_QUERY_BYTES)
+            .map(|bytes| disk::temperatures_from_nvme_log(&bytes))
+    }
+
+    fn generic_temperatures(&self) -> Option<Vec<i16>> {
+        self.query(StorageDeviceTemperatureProperty)
+            .map(|bytes| disk::temperatures_from_descriptor(&bytes))
     }
 
     fn query(&self, property: STORAGE_PROPERTY_ID) -> Option<Vec<u8>> {
