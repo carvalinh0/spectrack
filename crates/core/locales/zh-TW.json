@@ -101,6 +101,8 @@
   "setting.graph_opacity.description": "覆蓋層線條、條形和圖表的不透明度。",
   "setting.overlay_scale": "覆蓋層大小",
   "setting.overlay_scale.description": "覆蓋層文字、線條和圖表的大小。",
+  "setting.menu_scale": "選單大小",
+  "setting.menu_scale.description": "此選單的大小。",
   "setting.lows": "低幀計算",
   "setting.lows.description": "1% 和 0.1% 低幀：百分位上的幀，或最慢幀的平均值。",
   "item.frames.fps": "FPS",
