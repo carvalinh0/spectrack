@@ -1,12 +1,9 @@
 //! What Spectrack keeps between runs, one JSON file the app reads at start
-//! and writes after a change: the settings, the user's game lists and a
-//! profile per game. A field the file lacks takes its default and one it
-//! has but this version does not know is ignored, so a file from another
-//! version still loads.
+//! and writes after a change: the settings, profiles included. A field the
+//! file lacks takes its default and one it has but this version does not
+//! know is ignored, so a file from another version still loads.
 
-use crate::display::Layout;
-use crate::settings::{Placement, Settings};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::settings::Settings;
 
 /// Written in the file, for a later version that has to convert it.
 pub const VERSION: u32 = 1;
@@ -16,24 +13,6 @@ pub const VERSION: u32 = 1;
 pub struct Config {
     pub version: u32,
     pub settings: Settings,
-    /// Executable names, in lowercase, the user marked as games.
-    pub games: BTreeSet<String>,
-    /// Executable names, in lowercase, the user marked as not games.
-    pub not_games: BTreeSet<String>,
-    /// By executable name, in lowercase.
-    pub profiles: BTreeMap<String, Profile>,
-    /// The game whose profile `settings` holds now, and the settings' own
-    /// layout and position while it does.
-    #[serde(skip)]
-    active: Option<(String, Profile)>,
-}
-
-/// What a game's profile keeps apart: what is shown, and where (task.md,
-/// "Aba Jogo").
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Profile {
-    pub layout: Layout,
-    pub position: Placement,
 }
 
 impl Config {
@@ -42,61 +21,13 @@ impl Config {
         serde_json::from_str(text).map_err(|error| error.to_string())
     }
 
-    /// The text to save: the settings' own layout and position, whatever
-    /// profile is in use, and that profile with its latest changes.
+    /// The text to save, with the latest changes of the profile in use
+    /// kept in it.
     pub fn to_json(&self) -> String {
         let mut saved = self.clone();
-        saved.focus(None);
+        saved.settings.save_profile();
         saved.version = VERSION;
         serde_json::to_string_pretty(&saved).expect("a config is plain data")
-    }
-
-    /// Puts the layout and position in use for `game`: its profile's if it
-    /// has one, else the settings' own. What was in use goes back to where
-    /// it came from first, so changes made meanwhile are kept.
-    pub fn focus(&mut self, game: Option<&str>) {
-        let wanted = game.filter(|game| self.profiles.contains_key(*game));
-        if self.active.as_ref().map(|(name, _)| name.as_str()) == wanted {
-            return;
-        }
-        let current = self.current();
-        let own = match self.active.take() {
-            Some((name, own)) => {
-                self.profiles.insert(name, current);
-                own
-            }
-            None => current,
-        };
-        let next = match wanted {
-            Some(name) => {
-                let profile = self.profiles[name].clone();
-                self.active = Some((name.to_string(), own));
-                profile
-            }
-            None => own,
-        };
-        self.settings.layout = next.layout;
-        self.settings.overlay_position = next.position;
-    }
-
-    /// Gives `game` a profile, starting from what is shown now, or takes
-    /// it away and goes back to the settings' own.
-    pub fn set_profile(&mut self, game: &str, on: bool) {
-        if on {
-            let current = self.current();
-            self.profiles.entry(game.to_string()).or_insert(current);
-            self.focus(Some(game));
-        } else {
-            self.focus(None);
-            self.profiles.remove(game);
-        }
-    }
-
-    fn current(&self) -> Profile {
-        Profile {
-            layout: self.settings.layout.clone(),
-            position: self.settings.overlay_position,
-        }
     }
 }
 
@@ -105,21 +36,12 @@ mod tests {
     use super::*;
     use crate::settings::Setting;
 
-    fn moved(x: i32) -> Placement {
-        Placement {
-            x,
-            ..Placement::default()
-        }
-    }
-
     #[test]
     fn a_saved_config_reads_back_the_same() {
         let mut config = Config::default();
         config.settings.step(Setting::OverlayScale, true);
-        config.games.insert("game.exe".into());
         let read = Config::parse(&config.to_json()).unwrap();
         assert_eq!(read.settings, config.settings);
-        assert_eq!(read.games, config.games);
         assert_eq!(read.version, VERSION);
     }
 
@@ -132,28 +54,10 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_keeps_its_own_position_and_the_rest_keep_theirs() {
+    fn the_profile_in_use_is_saved_with_its_latest_changes() {
         let mut config = Config::default();
-        config.settings.overlay_position = moved(100);
-        config.set_profile("game.exe", true);
-        config.settings.overlay_position = moved(500);
-        config.focus(Some("other.exe"));
-        assert_eq!(config.settings.overlay_position, moved(100));
-        config.focus(Some("game.exe"));
-        assert_eq!(config.settings.overlay_position, moved(500));
-        // Saved while the profile is in use, both are kept apart.
+        config.settings.delete_block(1);
         let read = Config::parse(&config.to_json()).unwrap();
-        assert_eq!(read.settings.overlay_position, moved(100));
-        assert_eq!(read.profiles["game.exe"].position, moved(500));
-    }
-
-    #[test]
-    fn taking_a_profile_away_goes_back_to_the_settings_own() {
-        let mut config = Config::default();
-        config.set_profile("game.exe", true);
-        config.settings.overlay_position = moved(500);
-        config.set_profile("game.exe", false);
-        assert_eq!(config.settings.overlay_position, Placement::default());
-        assert!(config.profiles.is_empty());
+        assert_eq!(read.settings.profiles[1].layout, config.settings.layout);
     }
 }

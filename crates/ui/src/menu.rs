@@ -3,8 +3,10 @@
 //! selected setting's description and the shortcut footer.
 //!
 //! In the Statistics tab each block and metric opens a page of its own
-//! settings, and Shift+Up/Down reorders them. A row does one thing on Enter:
-//! open a page, change a setting or start typing, never two of them.
+//! settings, and Shift+Up/Down reorders them; in a [ + ] list, typing
+//! searches it. The Profiles tab keeps what the overlay shows under a name.
+//! A row does one thing on Enter: open a page, change a setting or start
+//! typing, never two of them.
 
 use crate::overlay::{self, LABEL_MAX, WIDTH as OVERLAY_WIDTH};
 use crate::{Screen, width};
@@ -15,7 +17,7 @@ use spectrack_core::display::{self, COLORS, Graph, Item, Layout, Size, Title};
 use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Component, Kind, Metric, Snapshot, Support};
-use spectrack_core::settings::{Setting, Settings, ShowOverlay};
+use spectrack_core::settings::{Anchor, ProfileName, Setting, Settings};
 use spectrack_core::theme::{Rgb, Theme};
 use spectrack_render::Primitive;
 use std::ops::Range;
@@ -49,12 +51,14 @@ const TAB_GAP: u16 = 2;
 enum Tab {
     General,
     Stats,
+    Profiles,
 }
 
-const TABS: [Tab; 2] = [Tab::General, Tab::Stats];
+const TABS: [Tab; 3] = [Tab::General, Tab::Stats, Tab::Profiles];
 
 impl Tab {
-    fn rows(self, layout: &Layout) -> Vec<Row> {
+    fn rows(self, settings: &Settings) -> Vec<Row> {
+        let layout = &settings.layout;
         match self {
             Tab::General => vec![
                 Row::Setting(Setting::Language),
@@ -67,8 +71,12 @@ impl Tab {
                 Row::Setting(Setting::Lows),
                 Row::Setting(Setting::MenuKey),
                 Row::Setting(Setting::HideKey),
-                Row::Setting(Setting::ShowOverlay),
+                Row::Setting(Setting::Anchor),
             ],
+            Tab::Profiles => (0..settings.profiles.len())
+                .map(|profile| Row::Open(Target::Profile(profile)))
+                .chain([Row::Edit(Field::NewProfile)])
+                .collect(),
             // Every block ends with its [ + ], and the list with the [ + ] that
             // makes a category (2026-12-13).
             Tab::Stats => layout
@@ -91,17 +99,20 @@ impl Tab {
         match self {
             Tab::General => "menu.tab.general",
             Tab::Stats => "menu.tab.stats",
+            Tab::Profiles => "menu.tab.profiles",
         }
     }
 }
 
-/// A block or one of its metrics, as indexed in `Layout`.
+/// A block or one of its metrics, as indexed in `Layout`, or a profile, as
+/// indexed in `Settings::profiles`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Block(usize),
     Item(usize, usize),
     /// The [ + ] of a block: the metrics it can add.
     Add(usize),
+    Profile(usize),
 }
 
 /// What Enter does at once on a row of its own.
@@ -111,6 +122,8 @@ enum Command {
     Add(usize, usize),
     DeleteBlock(usize),
     DeleteItem(usize, usize),
+    UseProfile(usize),
+    DeleteProfile(usize),
 }
 
 /// A text the user types.
@@ -122,6 +135,9 @@ enum Field {
     Color(usize, usize),
     /// The name of a category to make.
     NewCategory,
+    ProfileName(usize),
+    /// The name of a profile to make.
+    NewProfile,
 }
 
 /// What Enter does on a row.
@@ -189,6 +205,9 @@ pub struct Menu {
     page: Option<Page>,
     editing: Option<String>,
     choosing: Option<Box<Settings>>,
+    /// Typed in a [ + ] list, and the metrics it found.
+    search: String,
+    found: Vec<(Component, Metric)>,
 }
 
 impl Menu {
@@ -207,7 +226,7 @@ impl Menu {
         texts: &Texts,
     ) -> Action {
         let action = self.react(input, settings, snapshot, texts);
-        self.keep_selection_shown(&settings.layout);
+        self.keep_selection_shown(settings);
         action
     }
 
@@ -225,10 +244,13 @@ impl Menu {
         if self.choosing.is_some() && self.choose(input, settings, snapshot, texts) {
             return Action::Stay;
         }
+        if self.search(input, settings, texts) {
+            return Action::Stay;
+        }
         match input {
             Input::Up => *self.cursor() = self.position().saturating_sub(1),
             Input::Down => {
-                let last = self.rows(&settings.layout).len() - 1;
+                let last = self.rows(settings).len() - 1;
                 *self.cursor() = (self.position() + 1).min(last);
             }
             Input::Left if self.page.is_none() => self.select_tab(self.tab.saturating_sub(1)),
@@ -242,11 +264,11 @@ impl Menu {
             Input::MoveDown => self.move_row(false, settings),
             Input::Click { column, row } => self.click(column, row, settings, snapshot, texts),
             Input::Hover { row, .. } => {
-                if let Some(index) = self.row_at(row, &settings.layout) {
+                if let Some(index) = self.row_at(row, settings) {
                     *self.cursor() = index;
                 }
             }
-            Input::Wheel { notches, row, .. } => self.scroll(notches, row, &settings.layout),
+            Input::Wheel { notches, row, .. } => self.scroll(notches, row, settings),
             Input::Left | Input::Right | Input::Backspace | Input::Char(_) => {}
         }
         Action::Stay
@@ -277,8 +299,14 @@ impl Menu {
             put(&mut buffer, span.start, 0, &text, rgb);
         }
 
-        put(&mut buffer, 1, 1, &self.subtitle(layout, texts), theme.text);
-        let rows = self.rows(layout);
+        put(
+            &mut buffer,
+            1,
+            1,
+            &self.subtitle(settings, texts),
+            theme.text,
+        );
+        let rows = self.rows(settings);
         let counter = format!("{}/{}", self.position() + 1, rows.len());
         put(
             &mut buffer,
@@ -289,7 +317,7 @@ impl Menu {
         );
         self.draw_rows(&mut buffer, &rows, settings, snapshot, theme, texts);
 
-        let description = description_key(self.selected(layout), layout, snapshot);
+        let description = description_key(self.selected(settings), layout, snapshot);
         put(
             &mut buffer,
             1,
@@ -341,7 +369,7 @@ impl Menu {
             buffer.set_stringn(
                 LABEL_X,
                 y,
-                label(*row, layout, texts),
+                label(*row, settings, texts),
                 LABEL_WIDTH.into(),
                 Style::new().fg(color(theme.strong)),
             );
@@ -360,11 +388,29 @@ impl Menu {
         }
     }
 
-    fn rows(&self, layout: &Layout) -> Vec<Row> {
+    fn rows(&self, settings: &Settings) -> Vec<Row> {
         match self.page {
-            Some(page) => page_rows(page.target, layout),
-            None => TABS[self.tab].rows(layout),
+            Some(Page {
+                target: Target::Add(block),
+                ..
+            }) if !self.search.is_empty() => self.found_rows(block, settings),
+            Some(page) => page_rows(page.target, settings),
+            None => TABS[self.tab].rows(settings),
         }
+    }
+
+    /// The metrics last found that the block can still add, kept by what
+    /// they are rather than where, since the list can grow between keys.
+    fn found_rows(&self, block: usize, settings: &Settings) -> Vec<Row> {
+        let addable = settings.layout.addable(block);
+        let rows: Vec<Row> = (addable.iter().enumerate())
+            .filter(|(_, item)| self.found.contains(&(item.component, item.metric)))
+            .map(|(index, _)| Row::Do(Command::Add(block, index)))
+            .collect();
+        if rows.is_empty() {
+            return page_rows(Target::Add(block), settings);
+        }
+        rows
     }
 
     fn position(&self) -> usize {
@@ -392,9 +438,9 @@ impl Menu {
 
     /// Scrolls just far enough to show the selection, and no further than
     /// the list's end, so keys move the view only at its edges.
-    fn keep_selection_shown(&mut self, layout: &Layout) {
+    fn keep_selection_shown(&mut self, settings: &Settings) {
         let shown = usize::from(MAX_ROWS);
-        let last_top = self.rows(layout).len().saturating_sub(shown);
+        let last_top = self.rows(settings).len().saturating_sub(shown);
         let position = self.position();
         let top = self
             .first_shown()
@@ -405,18 +451,18 @@ impl Menu {
 
     /// The selection goes to the row now under the pointer, as a move of the
     /// pointer would, or stays in view when the pointer is off the rows.
-    fn scroll(&mut self, notches: i16, pointer_row: u16, layout: &Layout) {
+    fn scroll(&mut self, notches: i16, pointer_row: u16, settings: &Settings) {
         let shown = usize::from(MAX_ROWS);
-        let last_top = self.rows(layout).len().saturating_sub(shown);
+        let last_top = self.rows(settings).len().saturating_sub(shown);
         let rows = isize::from(notches) * WHEEL_ROWS as isize;
         let top = self.first_shown().saturating_add_signed(rows).min(last_top);
         *self.first_shown_mut() = top;
         let kept = self.position().clamp(top, top + shown - 1);
-        *self.cursor() = self.row_at(pointer_row, layout).unwrap_or(kept);
+        *self.cursor() = self.row_at(pointer_row, settings).unwrap_or(kept);
     }
 
-    fn selected(&self, layout: &Layout) -> Row {
-        self.rows(layout)[self.position()]
+    fn selected(&self, settings: &Settings) -> Row {
+        self.rows(settings)[self.position()]
     }
 
     fn select_tab(&mut self, tab: usize) {
@@ -439,7 +485,7 @@ impl Menu {
         snapshot: &Snapshot,
         texts: &Texts,
     ) -> bool {
-        let Row::Setting(setting) = self.selected(&settings.layout) else {
+        let Row::Setting(setting) = self.selected(settings) else {
             return false;
         };
         let forward = match input {
@@ -473,11 +519,12 @@ impl Menu {
 
     fn activate(&mut self, settings: &mut Settings, snapshot: &Snapshot) {
         let layout = &settings.layout;
-        match self.selected(layout) {
+        match self.selected(settings) {
             Row::Setting(_) => self.choosing = Some(Box::new(settings.clone())),
             row @ Row::Open(target) => {
                 let readable = support(row, layout, snapshot) == Support::Yes;
-                if readable && !page_rows(target, layout).is_empty() {
+                if readable && !page_rows(target, settings).is_empty() {
+                    self.search.clear();
                     self.page = Some(Page {
                         target,
                         row: 0,
@@ -485,13 +532,14 @@ impl Menu {
                     });
                 }
             }
-            Row::Edit(field) => self.editing = Some(field_text(field, layout)),
+            Row::Edit(field) => self.editing = Some(field_text(field, settings)),
             Row::Do(command) => self.run(command, settings),
         }
     }
 
-    /// Adds or deletes, then goes back to the list, whose cursor stays in
-    /// place: on the added metric, or on what followed the deleted row.
+    /// Adds, deletes or puts a profile in use, then goes back to the list,
+    /// whose cursor stays in place: on the added metric, or on what followed
+    /// the deleted row.
     fn run(&mut self, command: Command, settings: &mut Settings) {
         match command {
             Command::Add(block, index) => {
@@ -500,15 +548,18 @@ impl Menu {
             }
             Command::DeleteBlock(block) => settings.delete_block(block),
             Command::DeleteItem(block, item) => settings.delete_item(block, item),
+            Command::UseProfile(profile) => settings.use_profile(profile),
+            Command::DeleteProfile(profile) => settings.delete_profile(profile),
         }
+        self.search.clear();
         self.page = None;
-        self.row = self.row.min(self.rows(&settings.layout).len() - 1);
+        self.row = self.row.min(self.rows(settings).len() - 1);
     }
 
     /// While typing, Enter keeps the text and Esc drops it. A character that
     /// would not fit where the text is shown is refused.
     fn type_text(&mut self, input: Input, settings: &mut Settings) {
-        let Row::Edit(field) = self.selected(&settings.layout) else {
+        let Row::Edit(field) = self.selected(settings) else {
             return;
         };
         let Some(text) = &mut self.editing else {
@@ -530,14 +581,14 @@ impl Menu {
         if self.page.is_some() {
             return;
         }
-        let moved = match self.selected(&settings.layout) {
+        let moved = match self.selected(settings) {
             Row::Open(Target::Block(block)) => Target::Block(settings.move_block(block, up)),
             Row::Open(Target::Item(block, item)) => {
                 Target::Item(block, settings.move_item(block, item, up))
             }
             _ => return,
         };
-        let rows = self.rows(&settings.layout);
+        let rows = self.rows(settings);
         if let Some(index) = rows.iter().position(|row| *row == Row::Open(moved)) {
             self.row = index;
         }
@@ -557,7 +608,7 @@ impl Menu {
             }
             return;
         }
-        match self.row_at(row, &settings.layout) {
+        match self.row_at(row, settings) {
             Some(index) if index == self.position() => self.activate(settings, snapshot),
             Some(index) => *self.cursor() = index,
             None => {}
@@ -565,15 +616,17 @@ impl Menu {
     }
 
     /// The list or page row drawn at screen row `row`, if any.
-    fn row_at(&self, row: u16, layout: &Layout) -> Option<usize> {
+    fn row_at(&self, row: u16, settings: &Settings) -> Option<usize> {
         row.checked_sub(ROWS_TOP)
             .filter(|shown| *shown < MAX_ROWS)
             .map(|shown| self.first_shown() + usize::from(shown))
-            .filter(|index| *index < self.rows(layout).len())
+            .filter(|index| *index < self.rows(settings).len())
     }
 
-    /// In a page, the path to what it sets.
-    fn subtitle(&self, layout: &Layout, texts: &Texts) -> String {
+    /// In a page, the path to what it sets, and in a [ + ] list what is
+    /// searched.
+    fn subtitle(&self, settings: &Settings, texts: &Texts) -> String {
+        let layout = &settings.layout;
         match self.page.map(|page| page.target) {
             None => texts
                 .get(&format!("{}.subtitle", TABS[self.tab].key()))
@@ -584,7 +637,15 @@ impl Menu {
                 block_label(layout, block, texts),
                 item_name(item_of(layout, block, item), texts)
             ),
-            Some(Target::Add(block)) => format!("{} / [ + ]", block_label(layout, block, texts)),
+            Some(Target::Add(block)) if self.search.is_empty() => {
+                format!("{} / [ + ]", block_label(layout, block, texts))
+            }
+            Some(Target::Add(block)) => format!(
+                "{} / [ + ]   {}",
+                block_label(layout, block, texts),
+                texts.get("menu.search").replace("{text}", &self.search)
+            ),
+            Some(Target::Profile(profile)) => profile_name(settings, profile, texts),
         }
     }
 
@@ -592,18 +653,99 @@ impl Menu {
         match (&self.editing, self.page, TABS[self.tab]) {
             (Some(_), ..) => "menu.footer.edit",
             _ if self.choosing.is_some() => "menu.footer.choose",
+            (None, Some(page), _) if matches!(page.target, Target::Add(_)) => "menu.footer.add",
             (None, Some(_), _) => "menu.footer.page",
             (None, None, Tab::Stats) => "menu.footer.stats",
+            (None, None, Tab::Profiles) => "menu.footer.profiles",
             (None, None, Tab::General) => "menu.footer",
         }
     }
+
+    /// In a [ + ] list, a typed character narrows the list to the metrics
+    /// whose name or component holds the text so far, ignoring case and
+    /// accents (user request, 2026-12-14). One that would leave nothing is
+    /// refused, so the list is never empty. Returns whether `input` was used
+    /// up.
+    fn search(&mut self, input: Input, settings: &Settings, texts: &Texts) -> bool {
+        let Some(Page {
+            target: Target::Add(block),
+            ..
+        }) = self.page
+        else {
+            return false;
+        };
+        let mut text = self.search.clone();
+        match input {
+            Input::Char(ch) => text.push(ch),
+            Input::Backspace => {
+                text.pop();
+            }
+            Input::Escape if !text.is_empty() => text.clear(),
+            _ => return false,
+        }
+        let wanted = folded(&text);
+        let layout = &settings.layout;
+        let found: Vec<(Component, Metric)> = layout
+            .addable(block)
+            .iter()
+            .filter(|item| {
+                let shown =
+                    item_name(item, texts) + " " + &component_label(item.component, layout, texts);
+                folded(&shown).contains(&wanted)
+            })
+            .map(|item| (item.component, item.metric))
+            .collect();
+        if !found.is_empty() {
+            (self.search, self.found) = (text, found);
+            *self.cursor() = 0;
+        }
+        true
+    }
 }
 
-/// The settings of a block or metric, ending with its Delete, or the metrics a
-/// category can add. A setting with a single choice for the metric is left
-/// out; the frames block has no title, and a category only its name.
-fn page_rows(target: Target, layout: &Layout) -> Vec<Row> {
+/// Lowercase without the accents of Portuguese, so "memoria" finds
+/// "Memória".
+fn folded(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            ch => ch,
+        })
+        .collect()
+}
+
+/// The first three profiles go by their name in the user's language until
+/// renamed.
+fn profile_name(settings: &Settings, profile: usize, texts: &Texts) -> String {
+    let key = match &settings.profiles[profile].name {
+        ProfileName::Custom(name) => return name.clone(),
+        ProfileName::Compact => "profile.compact",
+        ProfileName::Detailed => "profile.detailed",
+        ProfileName::Complete => "profile.complete",
+    };
+    texts.get(key).to_string()
+}
+
+/// The settings of a block or metric, ending with its Delete, the metrics a
+/// category can add, or what a profile offers. A setting with a single choice
+/// for the metric is left out; the frames block has no title, and a category
+/// only its name.
+fn page_rows(target: Target, settings: &Settings) -> Vec<Row> {
+    let layout = &settings.layout;
     let (mut rows, delete) = match target {
+        Target::Profile(profile) => (
+            vec![
+                Row::Do(Command::UseProfile(profile)),
+                Row::Edit(Field::ProfileName(profile)),
+            ],
+            Command::DeleteProfile(profile),
+        ),
         Target::Add(block) => {
             let count = layout.addable(block).len();
             return (0..count)
@@ -667,7 +809,8 @@ fn support(row: Row, layout: &Layout, snapshot: &Snapshot) -> Support {
     }
 }
 
-fn field_text(field: Field, layout: &Layout) -> String {
+fn field_text(field: Field, settings: &Settings) -> String {
+    let layout = &settings.layout;
     match field {
         Field::Label(block, item) => item_of(layout, block, item)
             .label
@@ -678,7 +821,11 @@ fn field_text(field: Field, layout: &Layout) -> String {
             .color
             .map(Rgb::hex)
             .unwrap_or_default(),
-        Field::NewCategory => String::new(),
+        Field::ProfileName(profile) => match &settings.profiles[profile].name {
+            ProfileName::Custom(name) => name.clone(),
+            _ => String::new(),
+        },
+        Field::NewCategory | Field::NewProfile => String::new(),
     }
 }
 
@@ -689,6 +836,7 @@ fn max_width(field: Field) -> u16 {
         Field::Label(..) => LABEL_MAX,
         Field::Title(_) | Field::NewCategory => OVERLAY_WIDTH,
         Field::Color(..) => HEX_WIDTH,
+        Field::ProfileName(_) | Field::NewProfile => LABEL_WIDTH,
     }
 }
 
@@ -712,6 +860,10 @@ fn keep(field: Field, text: &str, settings: &mut Settings) -> bool {
         Field::Color(block, item) => return settings.set_color(block, item, text),
         Field::NewCategory => {
             settings.add_category(text);
+        }
+        Field::ProfileName(profile) => settings.rename_profile(profile, text),
+        Field::NewProfile => {
+            settings.add_profile(text);
         }
     }
     true
@@ -740,18 +892,22 @@ fn tab_spans(texts: &Texts) -> Vec<Range<u16>> {
 }
 
 /// Metrics are indented under their block's header.
-fn label(row: Row, layout: &Layout, texts: &Texts) -> String {
+fn label(row: Row, settings: &Settings, texts: &Texts) -> String {
+    let layout = &settings.layout;
     let key = match row {
         Row::Open(Target::Block(block)) => return block_label(layout, block, texts),
         Row::Open(Target::Item(block, item)) => {
             return format!("  {}", item_name(item_of(layout, block, item), texts));
         }
         Row::Open(Target::Add(_)) => return "  [ + ]".to_string(),
-        Row::Edit(Field::NewCategory) => return "[ + ]".to_string(),
+        Row::Open(Target::Profile(profile)) => return profile_name(settings, profile, texts),
+        Row::Edit(Field::NewCategory | Field::NewProfile) => return "[ + ]".to_string(),
         Row::Do(Command::Add(block, index)) => {
             return item_name(&layout.addable(block)[index], texts);
         }
+        Row::Do(Command::UseProfile(_)) => "page.use_profile".to_string(),
         Row::Do(_) => "page.delete".to_string(),
+        Row::Edit(Field::ProfileName(_)) => "page.name".to_string(),
         Row::Setting(setting) => setting_key(setting).to_string(),
         Row::Edit(Field::Label(..)) => "page.label".to_string(),
         Row::Edit(Field::Title(block)) if layout.blocks[block].component.is_none() => {
@@ -774,7 +930,7 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::MenuScale => "setting.menu_scale",
         Setting::MenuKey => "setting.menu_key",
         Setting::HideKey => "setting.hide_key",
-        Setting::ShowOverlay => "setting.show_overlay",
+        Setting::Anchor => "setting.anchor",
         Setting::Lows => "setting.lows",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
@@ -953,8 +1109,13 @@ fn description_key(row: Row, layout: &Layout, snapshot: &Snapshot) -> &'static s
         Row::Edit(Field::Title(_)) => "description.custom_title",
         Row::Edit(Field::Color(..)) => "description.hex_color",
         Row::Edit(Field::NewCategory) => "description.new_category",
+        Row::Edit(Field::ProfileName(_)) => "description.profile_name",
+        Row::Edit(Field::NewProfile) => "description.new_profile",
         Row::Open(Target::Add(_)) => "description.add_metric",
+        Row::Open(Target::Profile(_)) => "description.profile",
         Row::Do(Command::Add(..)) => "description.pick",
+        Row::Do(Command::UseProfile(_)) => "description.use_profile",
+        Row::Do(Command::DeleteProfile(_)) => "description.delete_profile",
         Row::Do(_) => "description.delete",
         Row::Open(Target::Block(block)) => match layout.blocks[block].component {
             Some(component) if component.kind == Kind::Frames => "description.frames",
@@ -981,7 +1142,7 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::MenuScale => "setting.menu_scale.description",
         Setting::MenuKey => "setting.menu_key.description",
         Setting::HideKey => "setting.hide_key.description",
-        Setting::ShowOverlay => "setting.show_overlay.description",
+        Setting::Anchor => "setting.anchor.description",
         Setting::Lows => "setting.lows.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
@@ -1013,10 +1174,17 @@ fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> S
         },
         Row::Open(Target::Add(_)) => texts.get("menu.add_metric").to_string(),
         Row::Edit(Field::NewCategory) => texts.get("menu.new_category").to_string(),
+        Row::Edit(Field::NewProfile) => texts.get("menu.new_profile").to_string(),
+        Row::Edit(Field::ProfileName(profile)) => profile_name(settings, profile, texts),
         Row::Do(Command::Add(block, index)) => {
             component_label(layout.addable(block)[index].component, layout, texts)
         }
-        Row::Do(_) => String::new(),
+        Row::Open(Target::Profile(profile)) | Row::Do(Command::UseProfile(profile))
+            if settings.profile == Some(profile) =>
+        {
+            texts.get("value.in_use").to_string()
+        }
+        Row::Open(Target::Profile(_)) | Row::Do(_) => String::new(),
     }
 }
 
@@ -1049,9 +1217,9 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
         Setting::MenuScale => return format!("{}%", settings.menu_scale),
         Setting::MenuKey => return settings.menu_key.name(),
         Setting::HideKey => return settings.hide_key.name(),
-        Setting::ShowOverlay => match settings.show_overlay {
-            ShowOverlay::InGames => "value.in_games".to_string(),
-            ShowOverlay::Always => "value.always".to_string(),
+        Setting::Anchor => match settings.anchor {
+            Anchor::Window => "value.window".to_string(),
+            Anchor::Monitor => "value.monitor".to_string(),
         },
         Setting::Lows => match settings.lows {
             Lows::Percentile => "lows.percentile".to_string(),
@@ -1221,9 +1389,156 @@ mod tests {
         assert_eq!((menu.tab, menu.row), (0, 10));
         press(&mut menu, &mut settings, &[Input::Left]);
         assert_eq!((menu.tab, menu.row), (0, 10));
-        press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
-        assert_eq!((menu.tab, menu.row), (1, 0));
+        press(&mut menu, &mut settings, &[Input::Right; 3]);
+        assert_eq!((menu.tab, menu.row), (2, 0));
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn the_last_general_row_anchors_the_overlay_to_the_window_or_the_monitor() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &[Input::Down; 10]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP + 10).starts_with("  Anchor to"));
+        assert!(row(&screen, ROWS_TOP + 10).ends_with("window in focus"));
+        press(
+            &mut menu,
+            &mut settings,
+            &[Input::Enter, Input::Right, Input::Enter],
+        );
+        assert_eq!(settings.anchor, Anchor::Monitor);
+    }
+
+    #[test]
+    fn the_profiles_tab_lists_them_and_marks_the_one_in_use() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &[Input::Right; 2]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(
+            labels(&screen, 4),
+            ["Compact", "Detailed", "Complete", "[ + ]"]
+        );
+        assert!(row(&screen, ROWS_TOP + 1).ends_with("in use"));
+        assert!(!row(&screen, ROWS_TOP).ends_with("in use"));
+    }
+
+    #[test]
+    fn a_profile_page_uses_renames_and_deletes_it() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let open_use = [Input::Right, Input::Right, Input::Enter, Input::Enter];
+        press(&mut menu, &mut settings, &open_use);
+        assert_eq!(settings.profile, Some(0));
+        assert_eq!(settings.layout, Layout::compact());
+        assert_eq!(menu.page, None);
+
+        let rename = [
+            [Input::Enter, Input::Down, Input::Enter].as_slice(),
+            &typed("Tiny"),
+            &[Input::Enter],
+        ]
+        .concat();
+        press(&mut menu, &mut settings, &rename);
+        assert_eq!(
+            settings.profiles[0].name,
+            ProfileName::Custom("Tiny".into())
+        );
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 1).starts_with(" Tiny"));
+
+        press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
+        assert_eq!(settings.profiles.len(), 2);
+        assert_eq!(settings.profile, None);
+        assert_eq!(menu.page, None);
+    }
+
+    #[test]
+    fn the_last_plus_makes_a_profile_of_what_is_shown() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        settings.delete_block(1);
+        let inputs = [
+            [Input::Right, Input::Right].as_slice(),
+            &[Input::Down; 3],
+            &[Input::Enter],
+            &typed("Mine"),
+            &[Input::Enter],
+        ]
+        .concat();
+        press(&mut menu, &mut settings, &inputs);
+        assert_eq!(settings.profiles.len(), 4);
+        assert_eq!(settings.profile, Some(3));
+        assert_eq!(settings.profiles[3].layout, settings.layout);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert_eq!(labels(&screen, 5)[3], "Mine");
+    }
+
+    /// The [ + ] of a new category, which offers every metric.
+    fn category_plus() -> (Menu, Settings, usize) {
+        let mut settings = Settings::default();
+        let block = settings.add_category("Temps").unwrap();
+        let menu = Menu {
+            tab: 1,
+            page: Some(Page {
+                target: Target::Add(block),
+                row: 0,
+                top: 0,
+            }),
+            ..Menu::default()
+        };
+        (menu, settings, block)
+    }
+
+    #[test]
+    fn typing_in_a_plus_list_narrows_it_and_refuses_what_finds_nothing() {
+        let (mut menu, mut settings, _) = category_plus();
+        let everything = menu.rows(&settings).len();
+        press(&mut menu, &mut settings, &typed("TEMP"));
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, 1).contains("[ + ]   search: TEMP"));
+        let found = menu.rows(&settings).len();
+        assert!(found > 1 && found < everything, "{found}");
+        for y in 0..found.min(MAX_ROWS.into()) as u16 {
+            let shown = row(&screen, ROWS_TOP + y).to_lowercase();
+            assert!(shown.contains("temp"), "{shown}");
+        }
+        press(&mut menu, &mut settings, &typed("q"));
+        assert_eq!(menu.rows(&settings).len(), found);
+        assert_eq!(menu.search, "TEMP");
+    }
+
+    #[test]
+    fn a_search_takes_in_the_component_and_enter_adds_what_it_found() {
+        let (mut menu, mut settings, block) = category_plus();
+        // Only the component's name, after the metric's, has "cpu" here.
+        press(&mut menu, &mut settings, &typed("temperature cpu"));
+        let addable = settings.layout.addable(block);
+        let rows = menu.rows(&settings);
+        assert!(!rows.is_empty());
+        for row in &rows {
+            let Row::Do(Command::Add(_, index)) = row else {
+                panic!("{row:?}");
+            };
+            assert_eq!(addable[*index].component.kind, Kind::Cpu);
+        }
+        press(&mut menu, &mut settings, &[Input::Enter]);
+        let added = &settings.layout.blocks[block].items[0];
+        assert_eq!(added.component.kind, Kind::Cpu);
+    }
+
+    #[test]
+    fn esc_clears_a_search_before_going_back() {
+        let (mut menu, mut settings, _) = category_plus();
+        let everything = menu.rows(&settings).len();
+        press(&mut menu, &mut settings, &typed("fps"));
+        press(&mut menu, &mut settings, &[Input::Escape]);
+        assert_eq!(menu.rows(&settings).len(), everything);
+        assert!(menu.page.is_some());
+        press(&mut menu, &mut settings, &[Input::Escape]);
+        assert_eq!(menu.page, None);
+    }
+
+    #[test]
+    fn search_ignores_case_and_accents() {
+        assert_eq!(folded("Memória Ação"), "memoria acao");
     }
 
     #[test]
@@ -1395,7 +1710,7 @@ mod tests {
         let theme = Theme::default();
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
-        assert!(row(&screen, 0).ends_with("[General]   Statistics"));
+        assert!(row(&screen, 0).ends_with("[General]   Statistics    Profiles"));
         assert!(row(&screen, 1).ends_with("1/11"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
@@ -1477,7 +1792,7 @@ mod tests {
             index: 1,
         };
         settings.layout.add_detected(&[second]);
-        let count = Tab::Stats.rows(&settings.layout).len();
+        let count = Tab::Stats.rows(&settings).len();
         assert_eq!(count, 86 + 2 * 29);
         press(&mut menu, &mut settings, &[Input::Right]);
         press(&mut menu, &mut settings, &vec![Input::Down; count]);
@@ -1515,7 +1830,7 @@ mod tests {
         assert_eq!(labels(&screen, 1)[0], unscrolled[WHEEL_ROWS]);
         assert_eq!(menu.row, WHEEL_ROWS + 1);
 
-        let count = Tab::Stats.rows(&settings.layout).len();
+        let count = Tab::Stats.rows(&settings).len();
         press(&mut menu, &mut settings, &[wheel(40, FOOTER_Y)]);
         assert_eq!(menu.top, count - MAX_ROWS as usize);
         assert_eq!(menu.row, count - MAX_ROWS as usize);
@@ -1529,7 +1844,7 @@ mod tests {
     #[test]
     fn going_up_from_the_bottom_keeps_the_view_until_the_top_edge() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
-        let count = Tab::Stats.rows(&settings.layout).len();
+        let count = Tab::Stats.rows(&settings).len();
         let mut inputs = vec![Input::Right];
         inputs.extend(vec![Input::Down; count]);
         press(&mut menu, &mut settings, &inputs);
@@ -1858,7 +2173,7 @@ mod tests {
         assert_eq!((menu.page, menu.row), (None, 81 + 29));
 
         press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
-        assert_eq!(menu.rows(&settings.layout).len(), 55 + 29);
+        assert_eq!(menu.rows(&settings).len(), 55 + 29);
     }
 
     #[test]
@@ -1952,10 +2267,12 @@ mod tests {
         let texts = Texts::load(Language::ZhCn);
         let mut menu = Menu::default();
         let (settings, snapshot) = (Settings::default(), readable());
-        menu.handle(Input::Right, &mut Settings::default(), &snapshot, &texts);
+        for _ in 0..2 {
+            menu.handle(Input::Right, &mut Settings::default(), &snapshot, &texts);
+        }
         let screen = menu.screen(&settings, &snapshot, &Theme::default(), &texts, "F10");
         assert_eq!(screen.buffer[(WIDTH - 2, 0)].symbol(), "]");
-        assert_eq!(screen.buffer[(WIDTH - 6, 0)].symbol(), "统");
+        assert_eq!(screen.buffer[(WIDTH - 10, 0)].symbol(), "配");
     }
 
     #[test]

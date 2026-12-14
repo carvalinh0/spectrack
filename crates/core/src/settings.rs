@@ -81,16 +81,36 @@ pub const SHORTCUTS: [Shortcut; 24] = {
     all
 };
 
-/// When the overlay is on screen. Only over games by default: Spectrack
-/// starts in the tray and shows itself when a game has the focus (task.md,
-/// "Pedido original").
+/// What the overlay's `Placement` is measured from: the window in focus, so
+/// the overlay moves with the window whose frames it shows, or its monitor.
+/// Replaces game detection (user ruling, 2026-12-14): the overlay is always
+/// on, and the hide key takes it away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ShowOverlay {
-    InGames,
-    Always,
+pub enum Anchor {
+    Window,
+    Monitor,
 }
 
-pub const SHOW_OVERLAY: [ShowOverlay; 2] = [ShowOverlay::InGames, ShowOverlay::Always];
+pub const ANCHORS: [Anchor; 2] = [Anchor::Window, Anchor::Monitor];
+
+/// The three profiles the app starts with are named in the user's language
+/// until renamed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ProfileName {
+    Compact,
+    Detailed,
+    Complete,
+    Custom(String),
+}
+
+/// What the overlay shows, and how, under a name (user request,
+/// 2026-12-14, which dropped the per-game profiles). Where it sits is kept
+/// apart, so switching profiles never moves it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Profile {
+    pub name: ProfileName,
+    pub layout: Layout,
+}
 
 /// Percentile first: it is the usual definition, and one hitch moves it less.
 pub const LOWS: [Lows; 2] = [Lows::Percentile, Lows::AverageOfWorst];
@@ -108,7 +128,7 @@ pub enum Setting {
     Lows,
     MenuKey,
     HideKey,
-    ShowOverlay,
+    Anchor,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
@@ -161,8 +181,14 @@ pub struct Settings {
     /// Hides and shows the overlay; Ctrl+F10 by default, since Shift+F10 is
     /// Windows' context-menu key.
     pub hide_key: Shortcut,
-    pub show_overlay: ShowOverlay,
+    pub anchor: Anchor,
+    /// What the overlay shows now. While a profile is in use, changes here
+    /// are that profile's, and `save_profile` copies them into it.
     pub layout: Layout,
+    pub profiles: Vec<Profile>,
+    /// Index in `profiles` of the profile `layout` belongs to; `None` once
+    /// that profile was deleted.
+    pub profile: Option<usize>,
 }
 
 impl Default for Settings {
@@ -185,8 +211,23 @@ impl Default for Settings {
                 control: true,
                 function: 10,
             },
-            show_overlay: SHOW_OVERLAY[0],
+            anchor: ANCHORS[0],
             layout: Layout::default(),
+            profiles: vec![
+                Profile {
+                    name: ProfileName::Compact,
+                    layout: Layout::compact(),
+                },
+                Profile {
+                    name: ProfileName::Detailed,
+                    layout: Layout::default(),
+                },
+                Profile {
+                    name: ProfileName::Complete,
+                    layout: Layout::complete(),
+                },
+            ],
+            profile: Some(1),
         }
     }
 }
@@ -234,9 +275,7 @@ impl Settings {
             Setting::Lows => self.lows = step(&LOWS, self.lows, forward),
             Setting::MenuKey => self.menu_key = step_key(self.menu_key, self.hide_key, forward),
             Setting::HideKey => self.hide_key = step_key(self.hide_key, self.menu_key, forward),
-            Setting::ShowOverlay => {
-                self.show_overlay = step(&SHOW_OVERLAY, self.show_overlay, forward);
-            }
+            Setting::Anchor => self.anchor = step(&ANCHORS, self.anchor, forward),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
             Setting::Graph { block, item } => {
                 let item = self.item(block, item);
@@ -335,6 +374,57 @@ impl Settings {
         self.layout.blocks[block].items.remove(item);
     }
 
+    /// Shows what `profile` keeps, after keeping the latest changes in the
+    /// one in use.
+    pub fn use_profile(&mut self, profile: usize) {
+        self.save_profile();
+        self.layout = self.profiles[profile].layout.clone();
+        self.profile = Some(profile);
+    }
+
+    /// Copies what is shown into the profile in use, as before saving the
+    /// settings to a file.
+    pub fn save_profile(&mut self) {
+        if let Some(profile) = self.profile {
+            self.profiles[profile].layout = self.layout.clone();
+        }
+    }
+
+    /// A profile of what is shown now, put in use; an empty name makes none.
+    /// Returns where it is.
+    pub fn add_profile(&mut self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        self.save_profile();
+        self.profiles.push(Profile {
+            name: ProfileName::Custom(name.to_string()),
+            layout: self.layout.clone(),
+        });
+        self.profile = Some(self.profiles.len() - 1);
+        self.profile
+    }
+
+    /// An empty name keeps the one it had.
+    pub fn rename_profile(&mut self, profile: usize, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() {
+            self.profiles[profile].name = ProfileName::Custom(name.to_string());
+        }
+    }
+
+    /// Any profile may go, the first three too. Deleting the one in use
+    /// leaves what it showed on screen, under no profile.
+    pub fn delete_profile(&mut self, profile: usize) {
+        self.profiles.remove(profile);
+        self.profile = match self.profile {
+            Some(used) if used == profile => None,
+            Some(used) if used > profile => Some(used - 1),
+            used => used,
+        };
+    }
+
     fn item(&mut self, block: usize, item: usize) -> &mut Item {
         &mut self.layout.blocks[block].items[item]
     }
@@ -404,11 +494,70 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_shows_only_in_games_unless_asked() {
+    fn the_overlay_follows_the_window_in_focus_unless_asked() {
         let mut settings = Settings::default();
-        assert_eq!(settings.show_overlay, ShowOverlay::InGames);
-        settings.step(Setting::ShowOverlay, true);
-        assert_eq!(settings.show_overlay, ShowOverlay::Always);
+        assert_eq!(settings.anchor, Anchor::Window);
+        settings.step(Setting::Anchor, true);
+        assert_eq!(settings.anchor, Anchor::Monitor);
+    }
+
+    #[test]
+    fn three_profiles_come_first_with_the_detailed_one_in_use() {
+        let settings = Settings::default();
+        let names: Vec<&ProfileName> = settings.profiles.iter().map(|p| &p.name).collect();
+        assert_eq!(
+            names,
+            [
+                &ProfileName::Compact,
+                &ProfileName::Detailed,
+                &ProfileName::Complete
+            ]
+        );
+        assert_eq!(settings.profile, Some(1));
+        assert_eq!(settings.layout, Layout::default());
+        assert_eq!(settings.profiles[0].layout, Layout::compact());
+    }
+
+    #[test]
+    fn a_profile_keeps_the_changes_made_while_in_use() {
+        let mut settings = Settings::default();
+        settings.delete_block(1);
+        settings.use_profile(0);
+        assert_eq!(settings.layout, Layout::compact());
+        settings.use_profile(1);
+        assert_eq!(
+            settings.layout.blocks.len(),
+            Layout::default().blocks.len() - 1
+        );
+        settings.save_profile();
+        assert_eq!(settings.profiles[1].layout, settings.layout);
+    }
+
+    #[test]
+    fn a_new_profile_starts_from_what_is_shown_and_any_can_go() {
+        let mut settings = Settings::default();
+        settings.use_profile(0);
+        assert_eq!(settings.add_profile("  "), None);
+        assert_eq!(settings.add_profile(" Mine "), Some(3));
+        assert_eq!(
+            settings.profiles[3].name,
+            ProfileName::Custom("Mine".into())
+        );
+        assert_eq!(settings.profiles[3].layout, Layout::compact());
+        assert_eq!(settings.profile, Some(3));
+        // Deleting one before the one in use keeps it in use.
+        settings.delete_profile(1);
+        assert_eq!(settings.profile, Some(2));
+        // Deleting the one in use leaves what it showed, under no profile.
+        settings.delete_profile(2);
+        assert_eq!(settings.profile, None);
+        assert_eq!(settings.layout, Layout::compact());
+        settings.rename_profile(0, "Tiny");
+        settings.rename_profile(0, " ");
+        assert_eq!(
+            settings.profiles[0].name,
+            ProfileName::Custom("Tiny".into())
+        );
     }
     use crate::display::{Graph, Size};
     use crate::reading::{Component, Kind, Metric};

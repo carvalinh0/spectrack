@@ -1,4 +1,4 @@
-//! Pure logic: metrics, 1% and 0.1% lows, config, themes, i18n and per-game
+//! Pure logic: metrics, 1% and 0.1% lows, config, themes, i18n and
 //! profiles. No I/O, threads, clock or platform types, so every result is
 //! deterministic and testable with plain data.
 #![forbid(unsafe_code)]
@@ -14,7 +14,6 @@ pub mod disk;
 pub mod display;
 pub mod format;
 pub mod frames;
-pub mod games;
 pub mod gpu;
 pub mod history;
 pub mod i18n;

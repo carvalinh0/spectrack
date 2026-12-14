@@ -28,10 +28,10 @@ Passo 4a na branch local `feat/step-4a-frames` (sem push até o app estar inteir
 | Fonte | Padrão: Terminus Bold embutida. Opções na aba Geral: Terminus normal embutida ou uma fonte monoespaçada instalada no Windows (rasterizada no app com `fontdue`, sai suavizada). Decisão de 2026-12-13 |
 | Sensores | Driver PawnIO para os sensores de CPU, memória e placa-mãe. O app só roda como administrador: pede o UAC ao abrir e, se a pessoa recusar, avisa e fecha (decisão de 2026-12-14, que substitui a opção "sempre iniciar como administrador" de 2026-12-13). Ao iniciar, verifica o que consegue ler; o que não dá (driver PawnIO ausente, hardware sem o sensor) fica desabilitado nas configurações, marcado "não suportado" ou com o que falta |
 | Padrão na tela | FPS, tempo de quadro com gráfico, 1% e 0,1% low, uso e temperatura de CPU e GPU, RAM, VRAM |
-| Detecção | Automática (3D em tela cheia, Steam/Epic) + lista; dá para marcar "não é jogo" |
+| Detecção | Sem detecção de jogo (decisão de 2026-12-14, que substitui a automática com lista): a sobreposição fica sempre ligada (a tecla de ocultar a tira) e a posição é medida a partir da janela em foco, que ela acompanha, ou do monitor (Geral > "Fixar em"). Janela menor que a sobreposição, como a barra de tarefas, não é seguida |
 | Atalhos | F10 configurações, F9 ocultar; ambos configuráveis |
 | Segundo plano | Ícone na bandeja |
-| Aba Jogo | Perfil (estatísticas e posição) por jogo. Sem limite de FPS: ele exigia a injeção |
+| Perfis | Sem perfil por jogo nem aba Jogo (decisão de 2026-12-14). Aba **Perfis**: cada perfil guarda o que a sobreposição mostra (blocos, métricas e formato), não a posição. Começa com Compacto, Detalhado (o de `infos.png`, em uso) e Completo (tudo ligado), que podem ser renomeados, mudados e apagados; o que se muda com um perfil em uso fica nele; `[ + ]` cria um perfil do que está na tela. Sem limite de FPS: ele exigia a injeção |
 | Temas | Lista de estilos: a pessoa escolhe qual usar e importa outros por arquivo ou link; o importado é baixado e fica guardado localmente. Campo incompatível é ignorado; mensagem clara com a versão do tema e os campos ignorados |
 | Idiomas | Projeto em inglês (código, testes, README e guias). Só os textos do app são traduzidos: en, pt-BR, zh-CN e zh-TW. Na primeira vez segue o idioma do Windows (português ou chinês), senão inglês; o menu tem "automático". Chinês com a GNU Unifont embutida (bitmap, SIL OFL 1.1), só os caracteres usados. Decisão de 2026-12-13 |
 | Entrega | Instalador; versão única com tudo; git + GitHub com CI em Windows |
@@ -155,6 +155,7 @@ Como no Afterburner, com o visual de `infos.png`:
 - **Nomes:** cada componente (cada GPU, CPU, pente, disco, ventoinha) tem o nome detectado, como "GeForce RTX 4070 SUPER" ou "Ryzen 7 9800X3D". Por componente, a pessoa escolhe mostrar o nome, um rótulo curto editável ("GPU1") ou nada. Vários do mesmo tipo aparecem separados.
 - **Blocos:** a sobreposição é uma lista de blocos, um por componente, mais o de quadros. As métricas de um bloco ficam juntas, uma embaixo da outra (uso e consumo da CPU nunca separados por métrica de outro componente). A ordem dos blocos e a das métricas dentro de cada bloco são configuráveis.
 - **Categorias próprias (pedido de 2026-12-13):** `[ + ]` > Enter > nome > Enter cria uma categoria; dentro dela, `[ + ]` lista as métricas para adicionar. Uma categoria pode misturar componentes, e a métrica adicionada aparece nela e continua no bloco de origem. Qualquer bloco pode ser apagado, inclusive os padrão; suas métricas continuam na lista do `[ + ]`.
+- **Busca no `[ + ]` (pedido de 2026-12-14):** com a lista do `[ + ]` aberta, digitar filtra pelo nome da métrica e do componente, sem diferenciar maiúsculas nem acentos; Backspace apaga, Esc limpa a busca e, vazia, volta. Uma letra que não deixaria nada na lista é recusada.
 - **Por métrica:** ligada ou desligada; formato texto, barra, gráfico ou texto e gráfico ao mesmo tempo; cor do texto e do gráfico; tamanho normal ou grande; rótulo editável; mínimo e máximo do gráfico. A largura e a altura da sobreposição se ajustam ao que está ligado.
 - **Por núcleo e por thread:** em grade compacta, várias por linha, para 16 threads não virarem 16 linhas. A forma é aprovada por você lado a lado com `infos.png`.
 - **Privilégio e suporte:** ao iniciar, o app verifica o que consegue ler. Na aba Estatísticas, o que não dá fica desabilitado: "não suportado" quando o hardware ou o driver não oferece, ou o acesso que falta ("requer executar como administrador", "requer administrador e o driver PawnIO"). As de chamada não documentada dizem também "pode parar de funcionar após atualização do driver". As novas começam desligadas; o padrão na tela continua o mesmo. A meta é mostrar o maior número possível de informações.
@@ -170,8 +171,8 @@ O app desenha a imagem e a janela por cima a mostra.
 ## Telas
 - **Geral:** idioma, tema (lista, arquivo ou link), fonte, atalhos, iniciar com o Windows, opacidade, escala, intervalo de atualização.
 - **Estatísticas:** ligar/desligar cada métrica, ordem, formato (texto, barra, gráfico, porcentagem), posição; detalhes em "Exibição configurável".
-- **Info:** sistema, programa e jogo atual, com copiar linha e copiar tudo.
-- **Jogo:** só aparece com jogo detectado; perfil.
+- **Info:** sistema e programa em foco, com copiar linha e copiar tudo.
+- **Perfis:** os perfis, cada um com Usar, Nome e Apagar, e `[ + ]` para criar outro. A aba Jogo foi cancelada em 2026-12-14.
 
 Navegação por setas + Enter e mouse; Esc fecha; rodapé com os atalhos, como em `configurações.png`. Enter numa opção mostra `< valor >`: ←/→ escolhem e Enter confirma; sem opção aberta, ←/→ trocam de página. O ponteiro do mouse move o foco sem clicar. Opacidade do texto e dos gráficos são separadas, e uma cor pode ser digitada em hexadecimal (pedidos de 2026-12-13).
 
@@ -190,7 +191,7 @@ Todos entram na mesma versão.
    - 4d. Kernel, disco, rede, SMART, placa-mãe (Super I/O), pentes (SMBus), bateria, contadores do Windows, ponte HWiNFO e AIDA64. Discos pelas consultas de armazenamento do Windows; uma sessão ETW de kernel nossa ("Spectrack Kernel") para faltas de página, disco e rede do jogo e DPC/ISR; `GetPerTcpConnectionEStats` para ping, jitter e perda; os módulos oficiais `LpcIO.bin` (chip ITE na porta 0x2E, mutex `Global\Access_ISABUS.HTP.Method`) e `SmbusPIIX4.bin` (hub SPD5118 de cada pente DDR5, só leitura nos endereços 0x50–0x57, mutex `Global\Access_SMBUS.HTP.Method`) ao lado do executável; seis contadores PDH fixos; a memória compartilhada do HWiNFO e do AIDA64, cujos sensores o [ + ] de qualquer bloco oferece; e a propriedade de bateria dos dispositivos Bluetooth pareados.
    - 4e. Chamadas não documentadas (NVAPI da NVIDIA, tabela do SMU da AMD), só com a sua aprovação.
    - 4f. CPU Intel, ADLX e IGCL, não testados em hardware real. CPU Intel pelo módulo oficial `IntelMSR.bin` ao lado do executável (temperatura do pacote, consumo e clocks; temperatura por núcleo e clock do uncore ficam para depois). GPU AMD pelo `amdadlx64.dll` e GPU Intel pelo `ControlLib.dll`, os dois carregados só de System32. O ADLX liga a GPU ao adaptador do Windows pelo fabricante e dispositivo, o IGCL pelo endereço PCI. O IGCL não dá a VRAM usada (fica `—`); consumo e uso vêm da diferença entre duas leituras.
-5. **Comportamento:** bandeja, atalhos, detecção, lista de jogos, perfis.
+5. **Comportamento:** arquivo de configuração, bandeja, atalhos, âncora (janela em foco ou monitor), perfis. Detecção de jogo e perfil por jogo cancelados em 2026-12-14.
 6. **Cancelado** (era a integração da injeção). A numeração dos demais passos fica como está.
 7. **Temas por JSON, idiomas, escolha de fonte (Terminus normal e fontes monoespaçadas do sistema), aba Info.**
 8. **Instalador** (NSIS via `cargo packager`), com o instalador oficial do PawnIO (conferir licença antes de empacotar) e início com o Windows por tarefa agendada elevada. README em inglês.
