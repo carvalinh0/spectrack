@@ -107,6 +107,8 @@ pub enum Key {
     ShiftUp,
     ShiftDown,
     Backspace,
+    /// Ctrl+V.
+    Paste,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,11 +313,7 @@ impl Windows {
             WM_KEYDOWN if message.hwnd == self.menu => {
                 key(message.wParam, shift_down()).map(Event::Key)
             }
-            // Keys `key` takes never reach `TranslateMessage`, so the
-            // characters left are the typed ones; tab and the like are dropped.
-            WM_CHAR if message.hwnd == self.menu => char::from_u32(message.wParam as u32)
-                .filter(|ch| !ch.is_control())
-                .map(Event::Char),
+            WM_CHAR if message.hwnd == self.menu => char_event(message.wParam),
             WM_LBUTTONDOWN if message.hwnd == self.menu => {
                 let (x, y) = client_point(message.lParam);
                 Some(Event::Click {
@@ -538,6 +536,19 @@ fn shift_down() -> bool {
     // SAFETY: plain query of this thread's keyboard state; the high bit is set
     // while the key is down.
     unsafe { GetKeyState(i32::from(VK_SHIFT)) < 0 }
+}
+
+/// Keys `key` takes never reach `TranslateMessage`, so the characters left
+/// are the typed ones; tab and the like are dropped. Ctrl+V arrives as the
+/// control character SYN.
+fn char_event(code: WPARAM) -> Option<Event> {
+    const SYN: WPARAM = 0x16;
+    if code == SYN {
+        return Some(Event::Key(Key::Paste));
+    }
+    char::from_u32(code as u32)
+        .filter(|ch| !ch.is_control())
+        .map(Event::Char)
 }
 
 fn key(code: WPARAM, shift: bool) -> Option<Key> {

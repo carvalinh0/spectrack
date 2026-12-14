@@ -36,7 +36,7 @@ use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Suppor
 use spectrack_core::settings::{FontChoice, Settings, Shortcut};
 use spectrack_core::smu;
 use spectrack_core::tcp;
-use spectrack_core::theme::Theme;
+use spectrack_core::theme::{self, THEME_SIZE_LIMIT, Theme, ThemeFile, ThemeSource};
 use spectrack_core::windows;
 use spectrack_platform::{
     App, Event, Frame, FramesStatus, GpuReader, Hotkey, Image, KernelReader, Key, PresentMon,
@@ -86,6 +86,7 @@ fn main() -> std::io::Result<()> {
         settings,
         menu: None,
         theme: Theme::default(),
+        theme_name: None,
         fonts: Fonts::embedded(),
         overlay_fonts: Fonts::embedded(),
         overlay_font: (overlay_size(100).0, FontChoice::default()),
@@ -135,6 +136,8 @@ struct Spectrack {
     /// `None` while the menu is closed.
     menu: Option<Menu>,
     theme: Theme,
+    /// The imported theme `theme` was read from; `None` for the built-in one.
+    theme_name: Option<String>,
     /// The menu's font, at the size of the menu scale; its cells are where
     /// clicks land.
     fonts: Fonts,
@@ -163,6 +166,7 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
+        self.load_theme();
         let (height, zoom) = overlay_size(self.settings.overlay_scale);
         let wanted = (height, self.settings.font.clone());
         if wanted != self.overlay_font {
@@ -258,11 +262,14 @@ impl App for Spectrack {
                         self.save();
                         None
                     }
-                    None => Some(Menu::default()),
+                    None => Some(Menu::new(self.theme_names(), Vec::new())),
                 };
                 return true;
             }
-            Event::Key(key) => input_of(key),
+            Event::Key(key) => match input_of(key) {
+                Some(input) => input,
+                None => return self.paste(),
+            },
             Event::Char(ch) if self.fonts.can_draw(ch) => Input::Char(ch),
             Event::Char(_) => return false,
             Event::Click { x, y } => {
@@ -288,10 +295,17 @@ impl App for Spectrack {
         };
         // Only a pointer move is compared: it is the one that comes in floods.
         let before = matches!(input, Input::Hover { .. }).then(|| menu.clone());
-        if menu.handle(input, &mut self.settings, &self.snapshot, &texts) == Action::Close {
-            self.menu = None;
-            self.save();
-            return true;
+        match menu.handle(input, &mut self.settings, &self.snapshot, &texts) {
+            Action::Close => {
+                self.menu = None;
+                self.save();
+                return true;
+            }
+            Action::ImportTheme(source) => {
+                self.import_theme(&source);
+                return true;
+            }
+            Action::Stay => {}
         }
         let changed = before.is_none_or(|before| before != *menu);
         if changed {
@@ -303,6 +317,101 @@ impl App for Spectrack {
 }
 
 impl Spectrack {
+    /// Types the clipboard's first line into the menu, character by
+    /// character, leaving out what the fonts cannot draw.
+    fn paste(&mut self) -> bool {
+        let Some(text) = spectrack_platform::clipboard_text() else {
+            return false;
+        };
+        let texts = self.texts();
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        let line = text.lines().next().unwrap_or_default();
+        for ch in line.chars().filter(|&ch| self.fonts.can_draw(ch)) {
+            menu.handle(Input::Char(ch), &mut self.settings, &self.snapshot, &texts);
+        }
+        true
+    }
+
+    /// The imported themes, for the menu's Theme row.
+    fn theme_names(&self) -> Vec<String> {
+        spectrack_platform::themes_folder()
+            .map(|folder| spectrack_platform::theme_names(&folder))
+            .unwrap_or_default()
+    }
+
+    /// Reads or downloads the theme, keeps a copy and puts it in use; the
+    /// menu says how it went.
+    fn import_theme(&mut self, source: &str) {
+        let Some(source) = ThemeSource::of(source) else {
+            return;
+        };
+        let texts = self.texts();
+        let message = fetch_theme(&source, &texts)
+            .and_then(|text| self.keep_theme(&source, &text, &texts))
+            .unwrap_or_else(|error| error);
+        let names = self.theme_names();
+        if let Some(menu) = &mut self.menu {
+            menu.set_themes(names);
+            menu.set_message(message);
+        }
+    }
+
+    /// Saves a theme that parses under its own name, else the name of its
+    /// file, and selects it.
+    fn keep_theme(
+        &mut self,
+        source: &ThemeSource,
+        text: &str,
+        texts: &Texts,
+    ) -> Result<String, String> {
+        let file = ThemeFile::parse(text)
+            .map_err(|error| texts.get("theme.invalid").replace("{error}", &error))?;
+        let name = file.name.clone().unwrap_or_else(|| source_name(source));
+        let stem = theme::file_stem(&name);
+        let folder = spectrack_platform::themes_folder().ok_or_else(|| {
+            texts
+                .get("theme.unreadable")
+                .replace("{error}", "%APPDATA%")
+        })?;
+        spectrack_platform::save_theme(&folder, &stem, text).map_err(|error| {
+            texts
+                .get("theme.unreadable")
+                .replace("{error}", &error.to_string())
+        })?;
+        self.settings.theme = Some(stem.clone());
+        self.save();
+        let message = match file.ignored.is_empty() {
+            true => texts.get("theme.imported"),
+            false => texts.get("theme.imported_ignoring"),
+        };
+        Ok(message
+            .replace("{name}", &stem)
+            .replace("{version}", &file.version.to_string())
+            .replace("{fields}", &file.ignored.join(", ")))
+    }
+
+    /// The theme the settings name, read again when they name another; the
+    /// built-in one when its file is gone or no longer parses.
+    fn load_theme(&mut self) {
+        if self.settings.theme == self.theme_name {
+            return;
+        }
+        self.theme_name = self.settings.theme.clone();
+        self.theme = self
+            .theme_name
+            .as_ref()
+            .zip(spectrack_platform::themes_folder())
+            .and_then(|(stem, folder)| {
+                let path = spectrack_platform::theme_path(&folder, stem);
+                spectrack_platform::read_limited(&path, THEME_SIZE_LIMIT).ok()
+            })
+            .and_then(|text| ThemeFile::parse(&text).ok())
+            .map(|file| file.theme)
+            .unwrap_or_default();
+    }
+
     /// Saves the settings, as changes are made rather than only at exit, so
     /// a crash or a forced shutdown keeps them. A failed save loses only
     /// this run's changes, so the overlay goes on.
@@ -375,8 +484,40 @@ impl Spectrack {
     }
 }
 
-fn input_of(key: Key) -> Input {
-    match key {
+/// The theme's text, or the menu's message for why there is none.
+fn fetch_theme(source: &ThemeSource, texts: &Texts) -> Result<String, String> {
+    let read = match source {
+        ThemeSource::Insecure => return Err(texts.get("theme.not_https").to_string()),
+        ThemeSource::File(path) => {
+            spectrack_platform::read_limited(Path::new(path), THEME_SIZE_LIMIT)
+        }
+        ThemeSource::Link(link) => spectrack_platform::download(link, THEME_SIZE_LIMIT),
+    };
+    read.map_err(|error| match error.kind() {
+        std::io::ErrorKind::FileTooLarge => texts
+            .get("theme.too_large")
+            .replace("{limit}", &(THEME_SIZE_LIMIT / 1024).to_string()),
+        _ => texts
+            .get("theme.unreadable")
+            .replace("{error}", &error.to_string()),
+    })
+}
+
+/// The file name of a theme's path or link without `.json`, for a theme
+/// that gives no name of its own.
+fn source_name(source: &ThemeSource) -> String {
+    let path = match source {
+        ThemeSource::File(path) => path.as_str(),
+        ThemeSource::Link(link) => link.split(['?', '#']).next().unwrap_or(link),
+        ThemeSource::Insecure => "",
+    };
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    file.strip_suffix(".json").unwrap_or(file).to_string()
+}
+
+/// `None` for Ctrl+V, which types the clipboard instead: see `paste`.
+fn input_of(key: Key) -> Option<Input> {
+    let input = match key {
         Key::Up => Input::Up,
         Key::Down => Input::Down,
         Key::Left => Input::Left,
@@ -386,7 +527,9 @@ fn input_of(key: Key) -> Input {
         Key::ShiftUp => Input::MoveUp,
         Key::ShiftDown => Input::MoveDown,
         Key::Backspace => Input::Backspace,
-    }
+        Key::Paste => return None,
+    };
+    Some(input)
 }
 
 /// Frames from PresentMon, kept for the program in focus.
@@ -674,6 +817,15 @@ fn hotkey(shortcut: Shortcut) -> Hotkey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_theme_without_a_name_takes_its_file_name() {
+        let file = ThemeSource::File(r"C:\Temas\noite.json".into());
+        assert_eq!(source_name(&file), "noite");
+        let link = ThemeSource::Link("https://example.com/t/dia.json?raw=1#x".into());
+        assert_eq!(source_name(&link), "dia");
+        assert_eq!(source_name(&ThemeSource::File("tarde".into())), "tarde");
+    }
 
     #[test]
     fn function_keys_map_to_their_virtual_key_codes() {
