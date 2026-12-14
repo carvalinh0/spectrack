@@ -165,7 +165,7 @@
   "item.windows.interrupt_time": "處理器中斷時間（%）",
   "item.windows.paging_rate": "磁碟換頁（每秒）",
   "item.windows.standby_memory": "待命記憶體（GB）",
-  "item.bridge.value": "來自 HWiNFO 或 AIDA64 的感測器",
+  "item.bridge.value": "HWiNFO 或 AIDA64 感測器",
   "item.battery.battery": "電量（%）",
   "item.program.executable": "執行檔",
   "item.program.file_version": "檔案版本",
