@@ -22,6 +22,7 @@ use spectrack_core::dimm;
 use spectrack_core::disk;
 use spectrack_core::frames::Lows;
 use spectrack_core::gpu::{self, GpuInput};
+use spectrack_core::history::Histories;
 use spectrack_core::i18n::{Language, Texts};
 use spectrack_core::kernel;
 use spectrack_core::memory;
@@ -95,6 +96,7 @@ fn main() -> std::io::Result<()> {
         snapshot,
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
         hidden: false,
+        histories: Histories::new(GRAPH_FRAMES),
     };
     app.refresh();
     spectrack_platform::run(&mut app, MENU_KEY, HIDE_KEY)
@@ -122,6 +124,8 @@ struct Spectrack {
     system_language: Language,
     /// Hidden by the hide key; the readers keep running.
     hidden: bool,
+    /// Usage, memory and temperature over the last intervals, for graphs.
+    histories: Histories,
 }
 
 impl App for Spectrack {
@@ -175,6 +179,7 @@ impl App for Spectrack {
                 self.system.update(self.frames.process_id);
                 self.kernel.update();
                 self.refresh();
+                self.histories.record(&mut self.snapshot.readings);
                 return true;
             }
             Event::GraphTick => {
@@ -247,6 +252,7 @@ impl Spectrack {
         self.settings.layout.add_bridged(bridged);
         let readings = bridge::readings(&self.settings.layout, bridged);
         self.snapshot.readings.extend(readings);
+        self.histories.apply(&mut self.snapshot.readings);
     }
 
     /// Only the graph takes the frames that came since the last interval;

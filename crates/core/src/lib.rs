@@ -14,6 +14,7 @@ pub mod display;
 pub mod format;
 pub mod frames;
 pub mod gpu;
+pub mod history;
 pub mod i18n;
 pub mod kernel;
 pub mod memory;
