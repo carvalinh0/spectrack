@@ -131,9 +131,9 @@ Sem o acesso, a métrica mostra "—" e a aba Info diz o que faltou. As linhas d
 | Tráfego de rede do jogo (envio e recepção) | ETW de kernel | A | ✓ |
 | Ping, jitter e perda do jogo | `GetPerTcpConnectionEStats` | A | ~ só conexões TCP. A maioria dos jogos online usa UDP, e o ping por UDP não dá para medir sem capturar pacotes: ✗ |
 | Temperatura de SSD e HD (SMART, NVMe) | `IOCTL_STORAGE_QUERY_PROPERTY`: o log SMART do NVMe e, nos demais, a temperatura que o driver dá | U | ✓ (os dois NVMe daqui confirmados em 2026-12-14; o Kingston SFYRS1000G só responde pelo log do NVMe) |
-| Placa-mãe: VRM, chipset, bomba, ventoinhas do gabinete, sensores externos | chips Super I/O (Nuvoton, ITE) pelo PawnIO | P | ✓ leitura; o nome de cada sensor depende da placa: ? |
-| Bateria de mouse e headset sem fio | Bluetooth LE, serviço de bateria padrão (WinRT) | U | ~ só Bluetooth LE padrão; receptores próprios (Logitech, Razer etc.) usam protocolo de cada fabricante: ✗ |
-| Contadores do Windows à escolha (como o PerfCounter) | PDH | U | ✓ |
+| Placa-mãe: VRM, chipset, bomba, ventoinhas do gabinete, sensores externos | chips Super I/O pelo PawnIO: só ITE; Nuvoton fica de fora (cada modelo organiza os registradores de um jeito e nenhum dá para testar aqui) | P | ✓ leitura; o nome de cada sensor depende da placa: ? |
+| Bateria de mouse e headset sem fio | propriedade de bateria que a pilha Bluetooth do Windows preenche (Battery Service do LE e mensagens hands-free de headsets), lida pelo Configuration Manager em vez de WinRT, sem crate novo | U | ~ Bluetooth padrão (confirmado em 2026-12-14 com um teclado LE e um fone); receptores próprios (Logitech, Razer etc.) usam protocolo de cada fabricante: ✗ |
+| Contadores do Windows (como o PerfCounter) | PDH, lista fixa escolhida por nós em vez de caminhos digitados (decisão de 2026-12-14): trocas de contexto, fila do processador, % DPC, % interrupções, paginação e memória em standby | U | ✓ |
 | Ponte com HWiNFO e AIDA64 | memória compartilhada deles | U | ✓ opcional, só com eles abertos e com essa opção ligada neles |
 
 **Quadros e latência**
@@ -187,7 +187,7 @@ Todos entram na mesma versão.
    - 4a. Quadros e latência por ETW.
    - 4b. GPU NVIDIA (NVML) e contadores de GPU do Windows. O NVML vem da cópia do driver em System32 e é lido numa thread própria (uma amostra leva ~40 ms, pela vazão PCIe); os contadores nomeiam a GPU pelo LUID do adaptador, ligado ao endereço PCI que o NVML dá.
    - 4c. CPU e memória: Windows e PawnIO AMD. Lidos numa thread própria: contadores "Processor Information" do Windows, o módulo oficial `AMDFamily17.bin` ao lado do executável (fora do repositório; vai no instalador com o aviso da LGPL), com o mutex `Global\Access_PCI` em volta das leituras SMN, e a lista de processos do sistema para a RAM do jogo.
-   - 4d. Kernel, disco, rede, SMART, placa-mãe (Super I/O), pentes (SMBus), bateria, contadores à escolha, ponte HWiNFO e AIDA64.
+   - 4d. Kernel, disco, rede, SMART, placa-mãe (Super I/O), pentes (SMBus), bateria, contadores do Windows, ponte HWiNFO e AIDA64. Discos pelas consultas de armazenamento do Windows; uma sessão ETW de kernel nossa ("Spectrack Kernel") para faltas de página, disco e rede do jogo e DPC/ISR; `GetPerTcpConnectionEStats` para ping, jitter e perda; os módulos oficiais `LpcIO.bin` (chip ITE na porta 0x2E, mutex `Global\Access_ISABUS.HTP.Method`) e `SmbusPIIX4.bin` (hub SPD5118 de cada pente DDR5, só leitura nos endereços 0x50–0x57, mutex `Global\Access_SMBUS.HTP.Method`) ao lado do executável; seis contadores PDH fixos; a memória compartilhada do HWiNFO e do AIDA64, cujos sensores o [ + ] de qualquer bloco oferece; e a propriedade de bateria dos dispositivos Bluetooth pareados.
    - 4e. Chamadas não documentadas (NVAPI da NVIDIA, tabela do SMU da AMD), só com a sua aprovação.
    - 4f. CPU Intel, ADLX e IGCL, não testados em hardware real.
 5. **Comportamento:** bandeja, atalhos, detecção, lista de jogos, perfis.
