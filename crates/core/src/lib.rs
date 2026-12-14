@@ -20,3 +20,4 @@ pub mod reading;
 pub mod settings;
 pub mod tcp;
 pub mod theme;
+pub mod windows;

@@ -17,6 +17,8 @@ pub enum Kind {
     Kernel,
     /// The motherboard's Super I/O chip.
     Board,
+    /// A fixed set of Windows' own performance counters.
+    Windows,
     /// The program in focus; its detected name is the block's name.
     Program,
     /// Spectrack itself.
@@ -150,6 +152,19 @@ pub enum Metric {
     BoardTemperatures,
     /// Each DDR5 module's SPD hub, in °C, as `Value::List`.
     DimmTemperatures,
+    /// Thread switches per second, every processor.
+    ContextSwitches,
+    /// Threads ready to run that wait for a processor.
+    ProcessorQueue,
+    /// Processor time in deferred procedure calls, in percent.
+    DpcTime,
+    /// Processor time in interrupt routines, in percent.
+    InterruptTime,
+    /// Pages read from or written to disk per second, every program's.
+    PagingRate,
+    /// Memory cached on the standby lists, in GB: what the system can
+    /// hand to a game without paging.
+    StandbyMemory,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -5,7 +5,8 @@
 //! NVIDIA GPUs come from NVML and Windows' GPU counters, read on their own
 //! thread. The CPU and memory come from Windows' counters and, for Zen CPUs,
 //! PawnIO's AMDFamily17 module, read on another thread with the disks'
-//! temperatures from Windows' storage queries and the game's TCP statistics.
+//! temperatures from Windows' storage queries, the game's TCP statistics
+//! and a fixed set of Windows' own counters.
 //! A kernel trace of our own gives the game's disk, network and page-fault
 //! activity and the longest DPC and interrupt. F10 opens the
 //! settings menu. Until the tray icon (step 5), closing the console ends the
@@ -26,6 +27,7 @@ use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Suppor
 use spectrack_core::settings::Settings;
 use spectrack_core::tcp;
 use spectrack_core::theme::Theme;
+use spectrack_core::windows;
 use spectrack_platform::{
     App, Event, Frame, FramesStatus, GpuReader, Image, KernelReader, Key, PresentMon, SystemReader,
     SystemReport,
@@ -388,8 +390,8 @@ fn snapshot(
 }
 
 /// The game's page faults, each disk, the network, the kernel's
-/// routines, the motherboard and the memory modules; `game` is the program
-/// in focus.
+/// routines, the motherboard, the memory modules and Windows' own
+/// counters; `game` is the program in focus.
 fn system_readings(
     report: &SystemReport,
     trace: kernel::Input,
@@ -426,6 +428,10 @@ fn system_readings(
         chip.ok()
             .map(|sample| (motherboard, board::chip_name(sample.chip))),
     );
+    readings.extend(windows::readings(
+        Component::first(Kind::Windows),
+        report.windows.as_deref(),
+    ));
     (readings, names)
 }
 

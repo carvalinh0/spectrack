@@ -1,7 +1,8 @@
 //! The CPU, memory and disks are read on their own thread: walking the process
 //! list and reading an MSR on every hardware thread take a few
 //! milliseconds, pinning to each thread must not move the drawing, and a
-//! drive may take its time to answer. Each request names the program in
+//! drive may take its time to answer. Windows' own counters are read here
+//! too, at the same pace. Each request names the program in
 //! focus, for its TCP connections.
 
 use crate::amd_sensors::AmdSensors;
@@ -15,9 +16,11 @@ use crate::tcp_stats::TcpStats;
 use spectrack_core::board::BoardSample;
 use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
 use spectrack_core::disk::DiskSample;
+use spectrack_core::gpu::CounterValue;
 use spectrack_core::memory::MemorySample;
 use spectrack_core::reading::Support;
 use spectrack_core::tcp::TcpConnection;
+use spectrack_core::windows;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -44,6 +47,9 @@ pub struct SystemReport {
     /// Each memory module's SPD hub temperature registers, or why none
     /// can be read.
     pub dimms: Result<Vec<Option<[u8; 2]>>, Support>,
+    /// Each of `windows::PATHS`' instances, `None` where Windows'
+    /// counters could not be read.
+    pub windows: Option<Vec<Vec<CounterValue>>>,
 }
 
 impl Default for SystemReport {
@@ -58,6 +64,7 @@ impl Default for SystemReport {
             tcp_before: Vec::new(),
             board: Err(Support::Unsupported),
             dimms: Err(Support::Unsupported),
+            windows: None,
         }
     }
 }
@@ -102,6 +109,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let cpu = cpu_id();
     let amd = AmdSensors::open(&cpu);
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
+    let mut windows_counters = CounterQuery::open(&windows::PATHS);
     let disks = Disk::all();
     let board = SuperIo::open();
     let dimms = Dimms::open();
@@ -143,6 +151,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
                 .map(SuperIo::read)
                 .map_err(|support| *support),
             dimms: dimms.as_ref().map(Dimms::read).map_err(|support| *support),
+            windows: windows_counters.as_mut().and_then(CounterQuery::collect),
         };
         if reports.send(report).is_err() {
             return;

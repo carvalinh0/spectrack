@@ -87,6 +87,8 @@ pub(crate) const NETWORK_ITEMS: [Metric; 5] = [
     Metric::PacketLoss,
 ];
 pub(crate) const BOARD_ITEMS: [Metric; 2] = [Metric::BoardTemperatures, Metric::FanRpm];
+/// Windows' counters, in `windows::METRICS` order.
+pub(crate) const WINDOWS_ITEMS: [Metric; 6] = crate::windows::METRICS;
 pub(crate) const KERNEL_ITEMS: [Metric; 4] = [
     Metric::DpcLatency,
     Metric::DpcDriver,
@@ -184,7 +186,7 @@ pub fn graphs(metric: Metric) -> &'static [Graph] {
 }
 
 /// Percentages without history, so only a line or fill can show them.
-const PERCENT: [Metric; 16] = [
+const PERCENT: [Metric; 18] = [
     Metric::MemoryControllerUsage,
     Metric::EncoderUsage,
     Metric::DecoderUsage,
@@ -201,6 +203,8 @@ const PERCENT: [Metric; 16] = [
     Metric::GameEngineDecode,
     Metric::GameEngineEncode,
     Metric::PacketLoss,
+    Metric::DpcTime,
+    Metric::InterruptTime,
 ];
 
 /// Only the FPS has a large form, as in `infos.png`.
@@ -352,6 +356,7 @@ impl Default for Layout {
             block(Kind::Network, &|c| NETWORK_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Kernel, &|c| KERNEL_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Board, &|c| BOARD_ITEMS.map(|m| text(c, m)).into()),
+            block(Kind::Windows, &|c| WINDOWS_ITEMS.map(|m| text(c, m)).into()),
             block(Kind::Program, &|c| {
                 vec![
                     text(c, Metric::Executable),
@@ -377,7 +382,8 @@ mod tests {
         + DISK_ITEMS.len()
         + NETWORK_ITEMS.len()
         + KERNEL_ITEMS.len()
-        + BOARD_ITEMS.len();
+        + BOARD_ITEMS.len()
+        + WINDOWS_ITEMS.len();
 
     #[test]
     fn default_shows_the_reference_metrics_once_each() {
@@ -403,6 +409,7 @@ mod tests {
                 Kind::Network,
                 Kind::Kernel,
                 Kind::Board,
+                Kind::Windows,
                 Kind::Program,
                 Kind::Spectrack
             ]
@@ -435,6 +442,7 @@ mod tests {
         expected.extend(NETWORK_ITEMS);
         expected.extend(KERNEL_ITEMS);
         expected.extend(BOARD_ITEMS);
+        expected.extend(WINDOWS_ITEMS);
         expected.extend([
             Metric::Executable,
             Metric::FileVersion,
@@ -467,6 +475,7 @@ mod tests {
                 first(Kind::Network),
                 first(Kind::Kernel),
                 first(Kind::Board),
+                first(Kind::Windows),
                 first(Kind::Program),
                 first(Kind::Spectrack)
             ]

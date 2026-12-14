@@ -818,6 +818,7 @@ fn kind_key(kind: Kind) -> &'static str {
         Kind::Network => "network",
         Kind::Kernel => "kernel",
         Kind::Board => "board",
+        Kind::Windows => "windows",
         Kind::Program => "program",
         Kind::Spectrack => "spectrack",
     }
@@ -887,6 +888,12 @@ fn metric_key(metric: Metric) -> &'static str {
         Metric::IsrDriver => "isr_driver",
         Metric::BoardTemperatures => "board_temperatures",
         Metric::DimmTemperatures => "dimm_temperatures",
+        Metric::ContextSwitches => "context_switches",
+        Metric::ProcessorQueue => "processor_queue",
+        Metric::DpcTime => "dpc_time",
+        Metric::InterruptTime => "interrupt_time",
+        Metric::PagingRate => "paging_rate",
+        Metric::StandbyMemory => "standby_memory",
     }
 }
 
@@ -1392,7 +1399,7 @@ mod tests {
                 "  CPU temperature",
             ]
         );
-        assert!(row(&screen, 1).ends_with("1/91"));
+        assert!(row(&screen, 1).ends_with("1/99"));
         assert!(row(&screen, ROWS_TOP + 13).ends_with("CPU"));
         assert!(row(&screen, FOOTER_Y).contains("Shift+Up/Down move"));
     }
@@ -1406,17 +1413,17 @@ mod tests {
         };
         settings.layout.add_detected(&[second]);
         let count = Tab::Stats.rows(&settings.layout).len();
-        assert_eq!(count, 70 + 2 * 26);
+        assert_eq!(count, 78 + 2 * 26);
         press(&mut menu, &mut settings, &[Input::Right]);
         press(&mut menu, &mut settings, &vec![Input::Down; count]);
         let screen = screen_of(&menu, &settings, &readable());
         let shown = labels(&screen, MAX_ROWS);
-        assert_eq!(shown[3], "Motherboard");
-        assert_eq!(shown[0], "  Longest interrupt (µs)");
+        assert_eq!(shown[3], "  CPU time in interrupts (%)");
+        assert_eq!(shown[0], "  Context switches per second");
         assert_eq!(shown[7], "Program");
         assert_eq!(shown[13], "  Spectrack version");
         assert_eq!(shown[15], "[ + ]");
-        assert!(row(&screen, 1).ends_with("122/122"));
+        assert!(row(&screen, 1).ends_with("130/130"));
         let bottom = ROWS_TOP + MAX_ROWS - 1;
         let selection = color(Theme::default().selection);
         assert_eq!(screen.buffer[(0, bottom)].bg, selection);
@@ -1531,6 +1538,7 @@ mod tests {
             Kind::Network,
             Kind::Kernel,
             Kind::Board,
+            Kind::Windows,
             Kind::Program,
             Kind::Spectrack,
         ];
@@ -1706,7 +1714,7 @@ mod tests {
     fn the_last_plus_makes_a_named_category_with_a_plus_of_its_own() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Right, Input::Up]);
-        press(&mut menu, &mut settings, &[Input::Down; 70 + 26]);
+        press(&mut menu, &mut settings, &[Input::Down; 78 + 26]);
         let last = ROWS_TOP + MAX_ROWS - 1;
         let screen = screen_of(&menu, &settings, &readable());
         assert!(row(&screen, last).starts_with("  [ + ]"));
@@ -1716,12 +1724,12 @@ mod tests {
         inputs.extend(typed("Temps"));
         inputs.push(Input::Enter);
         press(&mut menu, &mut settings, &inputs);
-        let category = &settings.layout.blocks[10];
+        let category = &settings.layout.blocks[11];
         assert_eq!(
             (category.component, category.custom_title.as_str()),
             (None, "Temps")
         );
-        assert_eq!(menu.row, 64 + 26);
+        assert_eq!(menu.row, 72 + 26);
         press(&mut menu, &mut settings, &[Input::Down, Input::Down]);
         let screen = screen_of(&menu, &settings, &readable());
         assert_eq!(
@@ -1736,7 +1744,7 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         settings.add_category("Temps");
         let mut inputs = vec![Input::Right];
-        inputs.extend([Input::Down; 65 + 26]);
+        inputs.extend([Input::Down; 73 + 26]);
         inputs.push(Input::Enter);
         press(&mut menu, &mut settings, &inputs);
         let screen = screen_of(&menu, &settings, &readable());
@@ -1749,17 +1757,17 @@ mod tests {
             &mut settings,
             &[[Input::Down; 12].as_slice(), &[Input::Enter]].concat(),
         );
-        let added = &settings.layout.blocks[10].items;
+        let added = &settings.layout.blocks[11].items;
         assert_eq!(added.len(), 1);
         assert_eq!(
             (added[0].metric, added[0].shown),
             (Metric::Temperature, true)
         );
         assert_eq!(settings.layout.blocks[1].items.len(), 6);
-        assert_eq!((menu.page, menu.row), (None, 65 + 26));
+        assert_eq!((menu.page, menu.row), (None, 73 + 26));
 
         press(&mut menu, &mut settings, &[Input::Down, Input::Enter]);
-        assert_eq!(menu.rows(&settings.layout).len(), 43 + 26);
+        assert_eq!(menu.rows(&settings.layout).len(), 49 + 26);
     }
 
     #[test]
