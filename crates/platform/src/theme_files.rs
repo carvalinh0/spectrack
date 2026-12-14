@@ -7,6 +7,8 @@ use std::ffi::c_void;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::ERROR_TIMEOUT;
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
@@ -18,6 +20,10 @@ use windows_sys::Win32::Networking::WinHttp::{
 /// does not answer gives up after this long at each stage. A theme is under
 /// 1 KiB and arrives in well under a second on any working connection.
 const DOWNLOAD_TIMEOUT_MS: i32 = 5_000;
+
+/// The download as a whole, however the server paces it: two stages'
+/// worth, checked as the body arrives.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(10);
 
 /// `None` when Windows gives no `%APPDATA%`.
 pub fn themes_folder() -> Option<PathBuf> {
@@ -69,6 +75,7 @@ fn text_within(bytes: Vec<u8>, limit: u64) -> io::Result<String> {
 /// the certificate and, by default, follows redirects but never from HTTPS
 /// down to HTTP. `FileTooLarge` past `limit` bytes.
 pub fn download(link: &str, limit: u64) -> io::Result<String> {
+    let deadline = Instant::now() + DOWNLOAD_DEADLINE;
     let (host, port, path) =
         split_https(link).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let agent = wide("Spectrack");
@@ -114,7 +121,7 @@ pub fn download(link: &str, limit: u64) -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     match status(&request) {
-        200 => text_within(read_body(&request, limit)?, limit),
+        200 => text_within(read_body(&request, limit, deadline)?, limit),
         code => Err(io::Error::other(format!("HTTP {code}"))),
     }
 }
@@ -136,11 +143,8 @@ fn status(request: &Handle) -> u32 {
     code
 }
 
-/// Reads until the end or one byte past `limit`, whichever is first.
-fn read_body(request: &Handle, limit: u64) -> io::Result<Vec<u8>> {
-    let mut body = Vec::new();
-    let mut chunk = [0u8; 8192];
-    while body.len() as u64 <= limit {
+fn read_body(request: &Handle, limit: u64, deadline: Instant) -> io::Result<Vec<u8>> {
+    read_within(limit, deadline, Instant::now, |chunk| {
         let mut read = 0u32;
         // SAFETY: `chunk` has the length given and outlives the call.
         let ok = unsafe {
@@ -151,13 +155,34 @@ fn read_body(request: &Handle, limit: u64) -> io::Result<Vec<u8>> {
                 &mut read,
             )
         };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
+        match ok {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(read as usize),
         }
+    })
+}
+
+/// Reads until the end, one byte past `limit` or `deadline`, whichever is
+/// first. Each read waits only up to the stage timeout, so a server that
+/// sends a byte now and then would otherwise keep the menu waiting.
+fn read_within(
+    limit: u64,
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while body.len() as u64 <= limit {
+        if now() > deadline {
+            // Windows' own message, in the user's language.
+            return Err(io::Error::from_raw_os_error(ERROR_TIMEOUT as i32));
+        }
+        let read = read(&mut chunk)?;
         if read == 0 {
             break;
         }
-        body.extend_from_slice(&chunk[..read as usize]);
+        body.extend_from_slice(&chunk[..read]);
     }
     Ok(body)
 }
@@ -191,6 +216,33 @@ fn wide(text: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_body_that_trickles_in_stops_at_the_deadline() {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let now = || clock.get();
+        let trickle = |chunk: &mut [u8]| {
+            clock.set(clock.get() + Duration::from_secs(1));
+            chunk[0] = b'{';
+            Ok(1)
+        };
+        let deadline = start + Duration::from_secs(10);
+        let error = read_within(1024, deadline, now, trickle).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_TIMEOUT as i32));
+        clock.set(start);
+        let mut parts = [&b"{\"a\""[..], b":1}", b""].into_iter();
+        let quick = |chunk: &mut [u8]| {
+            let part = parts.next().unwrap();
+            chunk[..part.len()].copy_from_slice(part);
+            Ok(part.len())
+        };
+        assert_eq!(
+            read_within(1024, deadline, now, quick).unwrap(),
+            b"{\"a\":1}"
+        );
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("spectrack-test-{name}"));

@@ -134,6 +134,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let batteries = Batteries::find();
     let mut previous: Option<(CpuRegisters, Instant)> = None;
     let (mut tcp, mut tcp_before, mut game) = (TcpStats::default(), Vec::new(), None);
+    let mut process_list = Vec::new();
     loop {
         let sensors = match &cpu_sensors {
             Err(support) => Sensors::Missing(*support),
@@ -161,7 +162,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
             cpu: cpu.clone(),
             counters,
             sensors,
-            memory: memory_sample(),
+            memory: memory_sample(&mut process_list),
             disks: disks.iter().map(Disk::read).collect(),
             tcp_before: std::mem::replace(&mut tcp_before, tcp_now.clone().unwrap_or_default()),
             tcp: tcp_now,

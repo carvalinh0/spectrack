@@ -6,7 +6,7 @@
 //! dropped is kept as its distance from the nearest corner of the window in
 //! focus, which it then follows, or of its monitor (`Anchor`).
 
-use crate::layered_window;
+use crate::layered_window::{self, Surface};
 use crate::tray::{self, Choice, Tray};
 use spectrack_core::settings::{Anchor, Placement};
 use std::io;
@@ -173,6 +173,8 @@ pub fn run(app: &mut dyn App) -> io::Result<()> {
     let mut windows = Windows {
         overlay,
         menu,
+        overlay_surface: Surface::new(),
+        menu_surface: Surface::new(),
         tray: Tray::add(overlay, TRAY_CALLBACK),
         scale,
         menu_open: false,
@@ -216,6 +218,8 @@ fn register(id: i32, hotkey: Hotkey) -> bool {
 struct Windows {
     overlay: HWND,
     menu: HWND,
+    overlay_surface: Surface,
+    menu_surface: Surface,
     tray: Tray,
     scale: u32,
     menu_open: bool,
@@ -410,7 +414,8 @@ impl Windows {
         self.arm_follow(frame.overlay.is_some() && frame.anchor == Anchor::Window);
         match &frame.overlay {
             Some(image) => {
-                draw(self.overlay, image, self.scale * frame.overlay_zoom.max(1))?;
+                let scale = self.scale * frame.overlay_zoom.max(1);
+                draw(self.overlay, &mut self.overlay_surface, image, scale)?;
                 self.follow();
                 // SAFETY: live window of this thread.
                 unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };
@@ -427,7 +432,8 @@ impl Windows {
                 let rescaled =
                     zoom != self.menu_zoom || self.menu_size != (image.width, image.height);
                 (self.menu_zoom, self.menu_size) = (zoom, (image.width, image.height));
-                draw(self.menu, &image, self.menu_scale())?;
+                let scale = self.menu_scale();
+                draw(self.menu, &mut self.menu_surface, &image, scale)?;
                 if !self.menu_open {
                     self.open_menu();
                 } else if rescaled {
@@ -599,26 +605,9 @@ fn pixel_scale(dpi: u32) -> u32 {
     (dpi / BASE_DPI).max(1)
 }
 
-fn draw(window: HWND, image: &Image, scale: u32) -> io::Result<()> {
-    if scale == 1 {
-        return layered_window::update(window, &image.pixels, image.width, image.height);
-    }
-    let scaled = upscale(image, scale);
-    layered_window::update(window, &scaled.pixels, scaled.width, scaled.height)
-}
-
-/// Nearest neighbour: each pixel becomes a `scale` x `scale` block.
-fn upscale(image: &Image, scale: u32) -> Image {
-    let (width, height) = (image.width * scale, image.height * scale);
-    let pixels = (0..height)
-        .flat_map(|y| (0..width).map(move |x| (x / scale, y / scale)))
-        .map(|(x, y)| image.pixels[(y * image.width + x) as usize])
-        .collect();
-    Image {
-        pixels,
-        width,
-        height,
-    }
+fn draw(window: HWND, surface: &mut Surface, image: &Image, scale: u32) -> io::Result<()> {
+    let size = (image.width, image.height);
+    layered_window::update(window, surface, &image.pixels, size, scale)
 }
 
 /// Where `window` was dropped, from the corner of `monitor` nearest to its
@@ -872,19 +861,6 @@ mod tests {
         assert_eq!(pixel_scale(192), 2);
         assert_eq!(pixel_scale(288), 3);
         assert_eq!(pixel_scale(72), 1);
-    }
-
-    #[test]
-    fn upscale_repeats_each_pixel_in_a_block() {
-        let (a, b) = ([1, 2, 3, 4], [5, 6, 7, 8]);
-        let image = Image {
-            pixels: vec![a, b],
-            width: 2,
-            height: 1,
-        };
-        let scaled = upscale(&image, 2);
-        assert_eq!((scaled.width, scaled.height), (4, 2));
-        assert_eq!(scaled.pixels, vec![a, a, b, b, a, a, b, b]);
     }
 
     #[test]

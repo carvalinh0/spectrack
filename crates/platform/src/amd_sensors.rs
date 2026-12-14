@@ -10,7 +10,8 @@ use spectrack_core::cpu::{
 use spectrack_core::reading::Support;
 use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
 use windows_sys::Win32::System::Threading::{
-    GetActiveProcessorCount, GetActiveProcessorGroupCount, GetCurrentThread, SetThreadGroupAffinity,
+    GetActiveProcessorCount, GetActiveProcessorGroupCount, GetCurrentThread,
+    GetThreadGroupAffinity, SetThreadGroupAffinity,
 };
 
 pub struct AmdSensors {
@@ -63,11 +64,16 @@ impl CpuSensors for AmdSensors {
 
 /// Runs `read` on every hardware thread in turn, in the order of processor
 /// group and number, as Windows' counters list them: an MSR belongs to the
-/// thread that reads it. The thread's affinity is restored after.
+/// thread that reads it. The thread's affinity is restored after; when it
+/// cannot be read first, nothing is read, so the thread is never left pinned.
 pub(crate) fn on_each_thread<T>(mut read: impl FnMut() -> Option<T>) -> Vec<Option<T>> {
     // SAFETY: a pseudo handle to this thread; it needs no closing.
     let thread = unsafe { GetCurrentThread() };
     let mut original = GROUP_AFFINITY::default();
+    // SAFETY: `original` outlives the call.
+    if unsafe { GetThreadGroupAffinity(thread, &mut original) } == 0 {
+        return Vec::new();
+    }
     let mut values = Vec::new();
     // SAFETY: no arguments; reads the system's topology.
     let groups = unsafe { GetActiveProcessorGroupCount() };
@@ -80,18 +86,38 @@ pub(crate) fn on_each_thread<T>(mut read: impl FnMut() -> Option<T>) -> Vec<Opti
                 Group: group,
                 Reserved: [0; 3],
             };
-            let mut previous = GROUP_AFFINITY::default();
-            // SAFETY: both structures outlive the call. Windows moves the
+            // SAFETY: `affinity` outlives the call. Windows moves the
             // thread before returning when its current processor is
             // outside the new mask.
-            let pinned = unsafe { SetThreadGroupAffinity(thread, &affinity, &mut previous) } != 0;
-            if values.is_empty() {
-                original = previous;
-            }
+            let pinned =
+                unsafe { SetThreadGroupAffinity(thread, &affinity, std::ptr::null_mut()) } != 0;
             values.push(if pinned { read() } else { None });
         }
     }
-    // SAFETY: as above; `original` came from the first call.
+    // SAFETY: as above; `original` was read before any change.
     unsafe { SetThreadGroupAffinity(thread, &original, std::ptr::null_mut()) };
     values
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn affinity() -> (usize, u16) {
+        let mut affinity = GROUP_AFFINITY::default();
+        // SAFETY: a pseudo handle to this thread and a local the call fills.
+        unsafe { GetThreadGroupAffinity(GetCurrentThread(), &mut affinity) };
+        (affinity.Mask, affinity.Group)
+    }
+
+    #[test]
+    fn every_thread_is_read_and_the_affinity_comes_back() {
+        let before = affinity();
+        let values = on_each_thread(|| Some(()));
+        // SAFETY: plain call; 0xFFFF is ALL_PROCESSOR_GROUPS.
+        let threads = unsafe { GetActiveProcessorCount(0xFFFF) } as usize;
+        assert_eq!(values.len(), threads);
+        assert!(values.iter().all(Option::is_some));
+        assert_eq!(affinity(), before);
+    }
 }

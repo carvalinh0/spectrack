@@ -14,7 +14,10 @@ use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 /// Room for processes started between asking the list's size and reading it.
 const PROCESS_LIST_SLACK_BYTES: usize = 64 * 1024;
 
-pub fn memory_sample() -> Option<MemorySample> {
+/// `list` is the process list's buffer, kept by the caller between reads:
+/// the list is 0.5 to 2 MB, and a buffer that already fits takes one call
+/// instead of two.
+pub fn memory_sample(list: &mut Vec<u64>) -> Option<MemorySample> {
     let mut status = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -36,14 +39,13 @@ pub fn memory_sample() -> Option<MemorySample> {
         available_bytes: status.ullAvailPhys,
         commit_bytes: performance.CommitTotal as u64 * page,
         commit_limit_bytes: performance.CommitLimit as u64 * page,
-        processes: processes(),
+        processes: processes(list),
     })
 }
 
 /// Empty when the list could not be read.
-fn processes() -> Vec<ProcessMemory> {
+fn processes(buffer: &mut Vec<u64>) -> Vec<ProcessMemory> {
     let mut needed = 0u32;
-    let mut buffer: Vec<u64> = Vec::new();
     loop {
         let bytes = buffer.len() * 8;
         // SAFETY: `buffer` holds `bytes` bytes, 8-byte aligned as the
@@ -60,7 +62,7 @@ fn processes() -> Vec<ProcessMemory> {
             0 => break,
             STATUS_INFO_LENGTH_MISMATCH => {
                 let bytes = needed as usize + PROCESS_LIST_SLACK_BYTES;
-                buffer = vec![0; bytes.div_ceil(8)];
+                *buffer = vec![0; bytes.div_ceil(8)];
             }
             _ => return Vec::new(),
         }
@@ -86,5 +88,20 @@ fn processes() -> Vec<ProcessMemory> {
             return list;
         }
         offset += entry.NextEntryOffset as usize;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_process_list_buffer_is_kept_for_the_next_read() {
+        let mut buffer = Vec::new();
+        let own = std::process::id();
+        assert!(processes(&mut buffer).iter().any(|p| p.pid == own));
+        let kept = buffer.as_ptr();
+        assert!(processes(&mut buffer).iter().any(|p| p.pid == own));
+        assert_eq!(buffer.as_ptr(), kept);
     }
 }
