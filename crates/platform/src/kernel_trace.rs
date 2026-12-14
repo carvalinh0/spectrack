@@ -141,7 +141,7 @@ fn start_session() -> Result<(), Support> {
     }
 }
 
-fn stop_session() {
+pub(crate) fn stop_session() {
     let mut properties = properties();
     let name = session_name();
     // SAFETY: as in `start_session`; a session that does not exist is an
@@ -220,7 +220,9 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         payload,
     };
     if let Ok(mut trace) = trace.lock() {
-        trace.push(&event);
+        // A panic here would abort the program: the event is lost instead.
+        let push = std::panic::AssertUnwindSafe(|| trace.push(&event));
+        let _ = std::panic::catch_unwind(push);
     }
 }
 

@@ -297,6 +297,7 @@
   "support.needs_admin.description": "以管理员身份运行 Spectrack 才能读取此指标。",
   "support.needs_pawnio.description": "需要以管理员身份运行 Spectrack 并安装 PawnIO 驱动。",
   "error.needs_admin": "Spectrack 需要以管理员身份运行才能读取帧和传感器。请重新打开，并在 Windows 询问时允许。",
+  "error.already_running": "Spectrack 已在运行。请从托盘图标打开它的菜单。",
   "error.config_unreadable": "无法读取已保存的设置。Spectrack 以默认设置启动；旧文件已保留为 config.json.bak。",
   "error.config_not_saved": "无法读取已保存的设置（{error}）。Spectrack 以默认设置启动，本次不保存任何内容，原文件保持不变。",
   "error.windows_failed": "Spectrack 无法打开其窗口，即将关闭：{error}",
