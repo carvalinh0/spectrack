@@ -91,6 +91,7 @@ fn main() -> std::io::Result<()> {
         overlay_fonts: Fonts::embedded(),
         overlay_font: (overlay_size(100).0, FontChoice::default()),
         menu_font: (overlay_size(100).0, FontChoice::default()),
+        installed_fonts: None,
         frames,
         gpus,
         system,
@@ -147,6 +148,8 @@ struct Spectrack {
     overlay_fonts: Fonts,
     /// The height and font `overlay_fonts` was built for.
     overlay_font: (u32, FontChoice),
+    /// `None` until a font list is first needed.
+    installed_fonts: Option<Vec<(String, PathBuf)>>,
     frames: Frames,
     gpus: GpuReader,
     system: SystemReader,
@@ -170,13 +173,13 @@ impl App for Spectrack {
         let (height, zoom) = overlay_size(self.settings.overlay_scale);
         let wanted = (height, self.settings.font.clone());
         if wanted != self.overlay_font {
-            self.overlay_fonts = fonts(&wanted);
+            self.overlay_fonts = fonts(&wanted, self.font_file(&wanted.1));
             self.overlay_font = wanted;
         }
         let (menu_height, menu_zoom) = overlay_size(self.settings.menu_scale);
         let wanted = (menu_height, self.settings.font.clone());
         if wanted != self.menu_font {
-            self.fonts = fonts(&wanted);
+            self.fonts = fonts(&wanted, self.font_file(&wanted.1));
             self.menu_font = wanted;
         }
         let texts = self.texts();
@@ -262,7 +265,11 @@ impl App for Spectrack {
                         self.save();
                         None
                     }
-                    None => Some(Menu::new(self.theme_names(), Vec::new())),
+                    None => {
+                        let fonts = self.installed_fonts().iter();
+                        let fonts = fonts.map(|(name, _)| name.clone()).collect();
+                        Some(Menu::new(self.theme_names(), fonts))
+                    }
                 };
                 return true;
             }
@@ -332,6 +339,23 @@ impl Spectrack {
             menu.handle(Input::Char(ch), &mut self.settings, &self.snapshot, &texts);
         }
         true
+    }
+
+    /// The monospaced fonts installed, looked up once: a font installed
+    /// while Spectrack runs shows after a restart.
+    fn installed_fonts(&mut self) -> &[(String, PathBuf)] {
+        self.installed_fonts
+            .get_or_insert_with(spectrack_platform::monospaced_fonts)
+    }
+
+    /// The file of an installed font; `None` for Terminus, which is embedded.
+    fn font_file(&mut self, font: &FontChoice) -> Option<PathBuf> {
+        let FontChoice::Installed(name) = font else {
+            return None;
+        };
+        let fonts = self.installed_fonts();
+        let (_, file) = fonts.iter().find(|(installed, _)| installed == name)?;
+        Some(file.clone())
     }
 
     /// The imported themes, for the menu's Theme row.
@@ -801,10 +825,13 @@ fn gpu_readings(gpus: &GpuReader, game: Option<u32>) -> (Vec<Reading>, Vec<(Comp
     (readings, names)
 }
 
-/// The fonts for a grid font `height` pixels tall. An installed font is
-/// drawn with Terminus Bold until installed fonts can be read.
-fn fonts((height, font): &(u32, FontChoice)) -> Fonts {
-    Fonts::terminus(*height, *font != FontChoice::TerminusNormal)
+/// The fonts for a grid font `height` pixels tall. An installed font comes
+/// from `file`; one that is gone or cannot be read is drawn with Terminus
+/// Bold rather than stopping the overlay.
+fn fonts((height, font): &(u32, FontChoice), file: Option<PathBuf>) -> Fonts {
+    file.and_then(|file| std::fs::read(file).ok())
+        .and_then(|bytes| Fonts::installed(&bytes, *height))
+        .unwrap_or_else(|| Fonts::terminus(*height, *font != FontChoice::TerminusNormal))
 }
 
 fn hotkey(shortcut: Shortcut) -> Hotkey {
