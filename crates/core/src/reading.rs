@@ -19,6 +19,9 @@ pub enum Kind {
     Board,
     /// A fixed set of Windows' own performance counters.
     Windows,
+    /// A sensor HWiNFO or AIDA64 reads; `index` is its place in
+    /// `Layout::bridge`.
+    Bridge,
     /// The program in focus; its detected name is the block's name.
     Program,
     /// Spectrack itself.
@@ -28,7 +31,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Component {
     pub kind: Kind,
-    pub index: u8,
+    pub index: u16,
 }
 
 impl Component {
@@ -165,6 +168,9 @@ pub enum Metric {
     /// Memory cached on the standby lists, in GB: what the system can
     /// hand to a game without paging.
     StandbyMemory,
+    /// What a bridged sensor shows, with the unit its source gives, as
+    /// `Value::Text`.
+    Bridge,
 }
 
 #[derive(Clone, Debug, PartialEq)]

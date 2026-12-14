@@ -1,11 +1,12 @@
 //! The CPU, memory and disks are read on their own thread: walking the process
 //! list and reading an MSR on every hardware thread take a few
 //! milliseconds, pinning to each thread must not move the drawing, and a
-//! drive may take its time to answer. Windows' own counters are read here
-//! too, at the same pace. Each request names the program in
-//! focus, for its TCP connections.
+//! drive may take its time to answer. Windows' own counters and the sensors
+//! HWiNFO or AIDA64 share are read here too, at the same pace. Each
+//! request names the program in focus, for its TCP connections.
 
 use crate::amd_sensors::AmdSensors;
+use crate::bridge;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
 use crate::disks::Disk;
@@ -14,6 +15,7 @@ use crate::super_io::SuperIo;
 use crate::system_memory::memory_sample;
 use crate::tcp_stats::TcpStats;
 use spectrack_core::board::BoardSample;
+use spectrack_core::bridge::BridgeSensor;
 use spectrack_core::cpu::{AmdRegisters, CpuCounters, CpuId, Sensors};
 use spectrack_core::disk::DiskSample;
 use spectrack_core::gpu::CounterValue;
@@ -50,6 +52,8 @@ pub struct SystemReport {
     /// Each of `windows::PATHS`' instances, `None` where Windows'
     /// counters could not be read.
     pub windows: Option<Vec<Vec<CounterValue>>>,
+    /// Every sensor HWiNFO and AIDA64 share, none when neither runs.
+    pub bridge: Vec<BridgeSensor>,
 }
 
 impl Default for SystemReport {
@@ -65,6 +69,7 @@ impl Default for SystemReport {
             board: Err(Support::Unsupported),
             dimms: Err(Support::Unsupported),
             windows: None,
+            bridge: Vec::new(),
         }
     }
 }
@@ -152,6 +157,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
                 .map_err(|support| *support),
             dimms: dimms.as_ref().map(Dimms::read).map_err(|support| *support),
             windows: windows_counters.as_mut().and_then(CounterQuery::collect),
+            bridge: bridge::read(),
         };
         if reports.send(report).is_err() {
             return;

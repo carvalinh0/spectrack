@@ -471,7 +471,7 @@ pub(crate) fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String
         .iter()
         .any(|other| other.kind == component.kind && *other != component);
     let short = || match short_name(component, texts) {
-        name if several => format!("{name}{}", u16::from(component.index) + 1),
+        name if several => format!("{name}{}", component.index + 1),
         name => name.to_string(),
     };
     match &block.title {
@@ -494,6 +494,7 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Kernel => texts.get("overlay.kernel"),
         Kind::Board => texts.get("overlay.board"),
         Kind::Windows => texts.get("overlay.windows"),
+        Kind::Bridge => texts.get("overlay.bridge"),
         Kind::Program => texts.get("overlay.program"),
         Kind::Spectrack => texts.get("overlay.spectrack"),
     }
@@ -639,7 +640,8 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
             | Metric::GraphicsApi
             | Metric::PresentMode
             | Metric::PcieLink
-            | Metric::Limiters,
+            | Metric::Limiters
+            | Metric::Bridge,
             value,
         ) => Slots::Wide(match value {
             Some(Value::Text(text)) => text.clone(),
@@ -714,13 +716,14 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         Kind::Cpu => theme.cpu,
         Kind::Gpu => theme.gpu,
         Kind::Memory => theme.ram,
-        // Disks, network, kernel, board and Windows' counters have no
+        // Disks, network, kernel, board, Windows' counters and bridged sensors have no
         // accent in `infos.png`; program texts take no line or graph.
         Kind::Disk
         | Kind::Network
         | Kind::Kernel
         | Kind::Board
         | Kind::Windows
+        | Kind::Bridge
         | Kind::Program
         | Kind::Spectrack => theme.value,
     }
@@ -884,6 +887,7 @@ mod tests {
         let layout = Layout {
             blocks: vec![category],
             detected: Vec::new(),
+            bridge: Vec::new(),
         };
         let screen = screen_of(&sample(), &layout);
         assert_eq!(row(&screen, 0), "Temps");
@@ -1340,5 +1344,44 @@ mod tests {
                 "{wanted} in {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_bridged_sensor_shows_its_source_s_label_and_text() {
+        let bridged = Component {
+            kind: Kind::Bridge,
+            index: 0,
+        };
+        let layout = Layout {
+            blocks: vec![Block {
+                component: None,
+                title: Title::Custom,
+                custom_title: "HWiNFO".into(),
+                items: vec![Item {
+                    label: Some("Tctl".into()),
+                    ..Item::new(bridged, Metric::Bridge, Graph::None)
+                }],
+            }],
+            detected: Vec::new(),
+            bridge: Vec::new(),
+        };
+        let snapshot = Snapshot {
+            names: Vec::new(),
+            readings: vec![Reading {
+                component: bridged,
+                ..reading(
+                    Kind::Bridge,
+                    Metric::Bridge,
+                    Some(Value::Text("61.3 °C".into())),
+                )
+            }],
+        };
+        let screen = screen_of(&snapshot, &layout);
+        assert_eq!(row(&screen, 0), "HWiNFO");
+        let shown = row(&screen, 1);
+        assert!(
+            shown.starts_with("Tctl ") && shown.ends_with(" 61.3 °C"),
+            "{shown}"
+        );
     }
 }

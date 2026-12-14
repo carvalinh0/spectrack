@@ -5,6 +5,7 @@
 //! that gather copies of metrics from several components, and delete any
 //! block (2026-12-13).
 
+use crate::bridge::{BridgeEntry, BridgeSensor};
 use crate::reading::{Component, Kind, Metric};
 use crate::theme::Rgb;
 
@@ -230,6 +231,9 @@ pub struct Layout {
     /// Every component found, kept when its block is deleted, so its metrics
     /// can still be added to a category (2026-12-13).
     pub detected: Vec<Component>,
+    /// Every sensor HWiNFO or AIDA64 reported since Spectrack started, in
+    /// the order first seen.
+    pub bridge: Vec<BridgeEntry>,
 }
 
 impl Layout {
@@ -262,8 +266,23 @@ impl Layout {
         }
     }
 
+    /// Keeps each sensor of HWiNFO or AIDA64 not seen before, so the index
+    /// of one already chosen never changes.
+    pub fn add_bridged(&mut self, sensors: &[BridgeSensor]) {
+        for sensor in sensors {
+            if !self.bridge.iter().any(|entry| entry.key == sensor.key) {
+                self.bridge.push(BridgeEntry {
+                    key: sensor.key.clone(),
+                    group: sensor.group.clone(),
+                    label: sensor.label.clone(),
+                });
+            }
+        }
+    }
+
     /// Copies, shown, of the default items of each detected component in the
-    /// order of the default blocks, less those the block already has.
+    /// order of the default blocks, then the bridged sensors labeled as their
+    /// source names them, less those the block already has.
     pub fn addable(&self, block: usize) -> Vec<Item> {
         let defaults = Layout::default().blocks;
         let rank = |component: &Component| {
@@ -277,6 +296,16 @@ impl Layout {
             let of_kind = |b: &&Block| b.component.is_some_and(|d| d.kind == component.kind);
             defaults.iter().find(of_kind).map_or(&[][..], |b| &b.items)
         };
+        let bridged = self.bridge.iter().enumerate().map(|(index, entry)| {
+            let component = Component {
+                kind: Kind::Bridge,
+                index: index as u16,
+            };
+            Item {
+                label: Some(entry.label.clone()),
+                ..Item::new(component, Metric::Bridge, Graph::None)
+            }
+        });
         detected
             .into_iter()
             .flat_map(|component| {
@@ -286,6 +315,7 @@ impl Layout {
                     ..item.clone()
                 })
             })
+            .chain(bridged)
             .filter(|item| {
                 !has.iter()
                     .any(|i| i.component == item.component && i.metric == item.metric)
@@ -367,7 +397,11 @@ impl Default for Layout {
             block(Kind::Spectrack, &|c| vec![text(c, Metric::FileVersion)]),
         ];
         let detected = blocks.iter().filter_map(|b| b.component).collect();
-        Self { blocks, detected }
+        Self {
+            blocks,
+            detected,
+            bridge: Vec::new(),
+        }
     }
 }
 
@@ -555,5 +589,36 @@ mod tests {
         assert!(has(second, Metric::Memory));
         assert!(has(cpu, Metric::ThreadUsage));
         assert!(!has(cpu, Metric::Temperature));
+    }
+
+    #[test]
+    fn bridged_sensors_keep_their_place_and_come_last_in_the_plus() {
+        let sensor = |key: &str, label: &str| BridgeSensor {
+            key: key.into(),
+            group: "AIDA64".into(),
+            label: label.into(),
+            value: 1.0,
+            unit: String::new(),
+        };
+        let mut layout = Layout::default();
+        layout.add_bridged(&[sensor("aida64:TCPU", "CPU"), sensor("aida64:FCPU", "Fan")]);
+        layout.add_bridged(&[sensor("aida64:VCPU", "Vcore"), sensor("aida64:TCPU", "CPU")]);
+        let keys: Vec<&str> = layout.bridge.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["aida64:TCPU", "aida64:FCPU", "aida64:VCPU"]);
+        let first = Component {
+            kind: Kind::Bridge,
+            index: 0,
+        };
+        layout.blocks[1]
+            .items
+            .push(Item::new(first, Metric::Bridge, Graph::None));
+        let offered = layout.addable(1);
+        let bridged: Vec<(u16, Option<&str>)> = offered
+            .iter()
+            .filter(|i| i.component.kind == Kind::Bridge)
+            .map(|i| (i.component.index, i.label.as_deref()))
+            .collect();
+        assert_eq!(bridged, [(1, Some("Fan")), (2, Some("Vcore"))]);
+        assert_eq!(offered.last().unwrap().metric, Metric::Bridge);
     }
 }

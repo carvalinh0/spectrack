@@ -5,14 +5,16 @@
 //! NVIDIA GPUs come from NVML and Windows' GPU counters, read on their own
 //! thread. The CPU and memory come from Windows' counters and, for Zen CPUs,
 //! PawnIO's AMDFamily17 module, read on another thread with the disks'
-//! temperatures from Windows' storage queries, the game's TCP statistics
-//! and a fixed set of Windows' own counters.
+//! temperatures from Windows' storage queries, the game's TCP statistics,
+//! a fixed set of Windows' own counters and the sensors HWiNFO or AIDA64
+//! share.
 //! A kernel trace of our own gives the game's disk, network and page-fault
 //! activity and the longest DPC and interrupt. F10 opens the
 //! settings menu. Until the tray icon (step 5), closing the console ends the
 //! program.
 
 use spectrack_core::board;
+use spectrack_core::bridge;
 use spectrack_core::capture::{Capture, ProcessSummary};
 use spectrack_core::cpu::{self, CpuInput};
 use spectrack_core::dimm;
@@ -104,6 +106,11 @@ impl App for Spectrack {
             &self.kernel,
             self.settings.lows,
         );
+        // Bridged sensors are chosen in the layout, so they are read here.
+        let bridged = &self.system.report().bridge;
+        self.settings.layout.add_bridged(bridged);
+        let readings = bridge::readings(&self.settings.layout, bridged);
+        self.snapshot.readings.extend(readings);
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -407,7 +414,7 @@ fn system_readings(
     for (index, sample) in report.disks.iter().enumerate() {
         let component = Component {
             kind: Kind::Disk,
-            index: index as u8,
+            index: index as u16,
         };
         readings.extend(disk::readings(component, sample));
         readings.extend(kernel::disk_readings(component, trace, sample.number, game));
@@ -444,7 +451,7 @@ fn gpu_readings(gpus: &GpuReader, game: Option<u32>) -> (Vec<Reading>, Vec<(Comp
     for (index, device) in report.devices.iter().enumerate() {
         let component = Component {
             kind: Kind::Gpu,
-            index: index as u8,
+            index: index as u16,
         };
         let input = GpuInput {
             sample: &device.sample,
