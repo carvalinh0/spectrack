@@ -90,6 +90,7 @@ fn main() -> std::io::Result<()> {
         fonts: Fonts::embedded(),
         overlay_fonts: Fonts::embedded(),
         overlay_height: overlay_size(100).0,
+        menu_height: overlay_size(100).0,
         frames,
         gpus,
         system,
@@ -108,8 +109,11 @@ struct Spectrack {
     /// `None` while the menu is closed.
     menu: Option<Menu>,
     theme: Theme,
-    /// The menu's font: its cells are where clicks land, so it keeps one size.
+    /// The menu's font, at the size of the menu scale; its cells are where
+    /// clicks land.
     fonts: Fonts,
+    /// The height `fonts` was built for.
+    menu_height: u32,
     /// The overlay's font, at the size of the overlay scale.
     overlay_fonts: Fonts,
     /// The height `overlay_fonts` was built for.
@@ -136,6 +140,11 @@ impl App for Spectrack {
             self.overlay_fonts = Fonts::terminus(height);
             self.overlay_height = height;
         }
+        let (menu_height, menu_zoom) = overlay_size(self.settings.menu_scale);
+        if menu_height != self.menu_height {
+            self.fonts = Fonts::terminus(menu_height);
+            self.menu_height = menu_height;
+        }
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -159,6 +168,8 @@ impl App for Spectrack {
                 self.image(&overlay, &self.overlay_fonts, alpha, opacity)
             }),
             overlay_zoom: zoom,
+            overlay_position: settings.overlay_position,
+            menu_zoom,
             menu: menu.map(|menu| self.image(&menu, &self.fonts, MENU_ALPHA, Opacity::FULL)),
         }
     }
@@ -187,6 +198,10 @@ impl App for Spectrack {
                 self.frames.update();
                 self.move_frame_time_graph();
                 return !self.hidden;
+            }
+            Event::OverlayMoved(position) => {
+                self.settings.overlay_position = position;
+                return false;
             }
             Event::HideKey => {
                 self.hidden = !self.hidden;

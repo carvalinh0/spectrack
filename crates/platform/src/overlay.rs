@@ -2,10 +2,11 @@
 //! loop. While the menu is closed the overlay takes neither the mouse nor the
 //! focus, so the game keeps both. The menu key opens the menu, which takes
 //! the focus and gives it back when it closes (user ruling, 2026-12-13).
-//! With the menu open the overlay can be dragged, and it snaps to the
-//! nearest corner of its monitor when dropped.
+//! With the menu open the overlay can be dragged anywhere; where it is
+//! dropped is kept as its distance from the nearest corner of its monitor.
 
 use crate::layered_window;
+use spectrack_core::settings::Placement;
 use std::io;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -28,9 +29,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
-
-/// Keeps the overlay off the monitor's outermost pixels when it snaps.
-const SNAP_MARGIN: i32 = 8;
 
 /// Windows' reference DPI, 100% scaling.
 const BASE_DPI: u32 = 96;
@@ -64,6 +62,9 @@ pub struct Frame {
     /// Each overlay pixel becomes `overlay_zoom` x `overlay_zoom` on top of
     /// the screen's own scale: the 200% overlay scale.
     pub overlay_zoom: u32,
+    pub overlay_position: Placement,
+    /// As `overlay_zoom`, for the menu.
+    pub menu_zoom: u32,
     pub menu: Option<Image>,
 }
 
@@ -98,7 +99,7 @@ pub enum Event {
     Key(Key),
     /// A character typed in the menu, after the keyboard layout and any IME.
     Char(char),
-    /// A click in the menu, in its pixels at 100% scaling.
+    /// A click in the menu, in the pixels of its image.
     Click { x: u32, y: u32 },
     /// The pointer moved over the menu, in the same pixels as `Click`.
     Hover { x: u32, y: u32 },
@@ -109,6 +110,8 @@ pub enum Event {
     Tick,
     /// Time to move the graphs on, apart from the text's interval.
     GraphTick,
+    /// The overlay was dragged and dropped here.
+    OverlayMoved(Placement),
 }
 
 pub trait App {
@@ -151,6 +154,8 @@ pub fn run(app: &mut dyn App, menu_key: Hotkey, hide_key: Hotkey) -> io::Result<
         wheel: 0,
         tick_ms: 0,
         graph_ms: None,
+        menu_zoom: 1,
+        menu_size: (0, 0),
     };
     let result = windows.run(app);
     // SAFETY: plain calls for the hotkeys registered above; one that was not
@@ -186,6 +191,10 @@ struct Windows {
     game: HWND,
     /// Wheel delta short of a whole notch, see `wheel_notches`.
     wheel: i32,
+    /// The menu's own zoom on top of `scale`, from the last frame.
+    menu_zoom: u32,
+    /// The size of the menu's last image.
+    menu_size: (u32, u32),
     /// The interval the tick timer runs at; 0 before it is armed.
     tick_ms: u32,
     /// The interval the graph timer runs at; `None` while it is stopped.
@@ -201,11 +210,13 @@ impl Windows {
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: as above; the windows belong to this thread.
         while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
-            if message.message == OVERLAY_DROPPED {
+            let event = if message.message == OVERLAY_DROPPED {
                 self.focus_menu();
-                continue;
-            }
-            match self.event(&message) {
+                dropped(self.overlay).map(Event::OverlayMoved)
+            } else {
+                self.event(&message)
+            };
+            match event {
                 Some(event) => {
                     if app.handle(event) {
                         self.show(app.frame())?;
@@ -240,15 +251,15 @@ impl Windows {
             WM_LBUTTONDOWN if message.hwnd == self.menu => {
                 let (x, y) = client_point(message.lParam);
                 Some(Event::Click {
-                    x: x / self.scale,
-                    y: y / self.scale,
+                    x: x / self.menu_scale(),
+                    y: y / self.menu_scale(),
                 })
             }
             WM_MOUSEMOVE if message.hwnd == self.menu => {
                 let (x, y) = client_point(message.lParam);
                 Some(Event::Hover {
-                    x: x / self.scale,
-                    y: y / self.scale,
+                    x: x / self.menu_scale(),
+                    y: y / self.menu_scale(),
                 })
             }
             WM_MOUSEWHEEL if message.hwnd == self.menu => self.wheel(message),
@@ -258,6 +269,11 @@ impl Windows {
             WM_TIMER if message.hwnd == self.overlay => Some(Event::Tick),
             _ => None,
         }
+    }
+
+    /// Screen pixels per pixel of the menu's image.
+    fn menu_scale(&self) -> u32 {
+        self.scale * self.menu_zoom
     }
 
     /// Setting the same timer id again replaces its interval.
@@ -300,8 +316,8 @@ impl Windows {
         unsafe { ScreenToClient(self.menu, &mut point) };
         (notches != 0).then(|| Event::Wheel {
             notches,
-            x: point.x.max(0) as u32 / self.scale,
-            y: point.y.max(0) as u32 / self.scale,
+            x: point.x.max(0) as u32 / self.menu_scale(),
+            y: point.y.max(0) as u32 / self.menu_scale(),
         })
     }
 
@@ -309,7 +325,7 @@ impl Windows {
         match &frame.overlay {
             Some(image) => {
                 draw(self.overlay, image, self.scale * frame.overlay_zoom.max(1))?;
-                snap(self.overlay);
+                place(self.overlay, frame.overlay_position);
                 // SAFETY: live window of this thread.
                 unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };
             }
@@ -321,9 +337,16 @@ impl Windows {
         }
         match frame.menu {
             Some(image) => {
-                draw(self.menu, &image, self.scale)?;
+                let zoom = frame.menu_zoom.max(1);
+                let rescaled =
+                    zoom != self.menu_zoom || self.menu_size != (image.width, image.height);
+                (self.menu_zoom, self.menu_size) = (zoom, (image.width, image.height));
+                draw(self.menu, &image, self.menu_scale())?;
                 if !self.menu_open {
                     self.open_menu();
+                } else if rescaled {
+                    // A larger menu scale would push it off the monitor.
+                    center_on_monitor_of(self.menu, self.overlay);
                 }
             }
             None if self.menu_open => self.close_menu(),
@@ -442,31 +465,61 @@ fn upscale(image: &Image, scale: u32) -> Image {
     }
 }
 
-/// The top-left that puts `window` in the corner of `monitor` nearest to the
-/// window's centre, `SNAP_MARGIN` from the edges.
-fn corner(window: RECT, monitor: RECT) -> (i32, i32) {
-    let (width, height) = (window.right - window.left, window.bottom - window.top);
-    let left_half = window.left + window.right < monitor.left + monitor.right;
-    let top_half = window.top + window.bottom < monitor.top + monitor.bottom;
-    let x = if left_half {
-        monitor.left + SNAP_MARGIN
+/// Where `window` was dropped, from the corner of `monitor` nearest to its
+/// centre; a window dragged partly off the monitor counts as at its edge.
+fn placement(window: RECT, monitor: RECT) -> Placement {
+    let right = window.left + window.right > monitor.left + monitor.right;
+    let bottom = window.top + window.bottom > monitor.top + monitor.bottom;
+    let x = if right {
+        monitor.right - window.right
     } else {
-        monitor.right - SNAP_MARGIN - width
+        window.left - monitor.left
     };
-    let y = if top_half {
-        monitor.top + SNAP_MARGIN
+    let y = if bottom {
+        monitor.bottom - window.bottom
     } else {
-        monitor.bottom - SNAP_MARGIN - height
+        window.top - monitor.top
     };
-    (x, y)
+    Placement {
+        right,
+        bottom,
+        x: x.max(0),
+        y: y.max(0),
+    }
 }
 
-fn snap(window: HWND) {
+/// The top-left of a window of `size` at `placement`, kept whole on
+/// `monitor` when it grew or the monitor shrank.
+fn position(placement: Placement, size: (i32, i32), monitor: RECT) -> (i32, i32) {
+    let (width, height) = size;
+    let x = if placement.right {
+        monitor.right - placement.x - width
+    } else {
+        monitor.left + placement.x
+    };
+    let y = if placement.bottom {
+        monitor.bottom - placement.y - height
+    } else {
+        monitor.top + placement.y
+    };
+    (
+        x.clamp(monitor.left, (monitor.right - width).max(monitor.left)),
+        y.clamp(monitor.top, (monitor.bottom - height).max(monitor.top)),
+    )
+}
+
+fn place(window: HWND, placement: Placement) {
     let (Some(rect), Some(monitor)) = (window_rect(window), monitor_rect(window)) else {
         return;
     };
-    let (x, y) = corner(rect, monitor);
+    let size = (rect.right - rect.left, rect.bottom - rect.top);
+    let (x, y) = position(placement, size, monitor);
     move_to(window, x, y);
+}
+
+/// Where the user dropped `window`, if Windows can tell.
+fn dropped(window: HWND) -> Option<Placement> {
+    Some(placement(window_rect(window)?, monitor_rect(window)?))
 }
 
 fn center_on_monitor_of(window: HWND, anchor: HWND) {
@@ -536,7 +589,6 @@ unsafe extern "system" fn overlay_proc(
             // it takes the mouse, that is, while the menu is open.
             WM_NCHITTEST => HTCAPTION as LRESULT,
             WM_EXITSIZEMOVE => {
-                snap(window);
                 PostMessageW(window, OVERLAY_DROPPED, 0, 0);
                 0
             }
@@ -573,15 +625,51 @@ mod tests {
     }
 
     #[test]
-    fn snaps_to_the_nearest_corner() {
+    fn a_drop_keeps_the_distance_from_the_nearest_corner() {
         let monitor = rect(0, 0, 2560, 1440);
         let near_top_left = rect(300, 200, 630, 464);
-        assert_eq!(corner(near_top_left, monitor), (8, 8));
+        assert_eq!(
+            placement(near_top_left, monitor),
+            at(false, false, 300, 200)
+        );
         let near_bottom_right = rect(2000, 1000, 2330, 1264);
-        assert_eq!(corner(near_bottom_right, monitor), (2222, 1168));
+        assert_eq!(
+            placement(near_bottom_right, monitor),
+            at(true, true, 230, 176)
+        );
         let second_monitor = rect(2560, 0, 4480, 1080);
         let near_its_top_right = rect(4000, 100, 4330, 364);
-        assert_eq!(corner(near_its_top_right, second_monitor), (4142, 8));
+        let dropped = placement(near_its_top_right, second_monitor);
+        assert_eq!(dropped, at(true, false, 150, 100));
+        // A wider overlay grows leftwards from the same right edge.
+        assert_eq!(position(dropped, (500, 264), second_monitor), (3830, 100));
+    }
+
+    #[test]
+    fn a_position_stays_on_its_monitor() {
+        let monitor = rect(0, 0, 1920, 1080);
+        assert_eq!(
+            position(at(false, false, 1800, 8), (330, 264), monitor),
+            (1590, 8)
+        );
+        assert_eq!(
+            position(at(true, true, -50, -50), (330, 264), monitor),
+            (1590, 816)
+        );
+        let dragged_past_the_edge = rect(-100, -40, 230, 224);
+        assert_eq!(
+            placement(dragged_past_the_edge, monitor),
+            at(false, false, 0, 0)
+        );
+    }
+
+    fn at(right: bool, bottom: bool, x: i32, y: i32) -> Placement {
+        Placement {
+            right,
+            bottom,
+            x,
+            y,
+        }
     }
 
     #[test]

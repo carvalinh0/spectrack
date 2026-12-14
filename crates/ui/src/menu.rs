@@ -63,6 +63,7 @@ impl Tab {
                 Row::Setting(Setting::TextOpacity),
                 Row::Setting(Setting::GraphOpacity),
                 Row::Setting(Setting::OverlayScale),
+                Row::Setting(Setting::MenuScale),
                 Row::Setting(Setting::Lows),
             ],
             // Every block ends with its [ + ], and the list with the [ + ] that
@@ -767,6 +768,7 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::TextOpacity => "setting.text_opacity",
         Setting::GraphOpacity => "setting.graph_opacity",
         Setting::OverlayScale => "setting.overlay_scale",
+        Setting::MenuScale => "setting.menu_scale",
         Setting::Lows => "setting.lows",
         Setting::Shown { .. } => "page.shown",
         Setting::Graph { .. } => "page.graph",
@@ -970,6 +972,7 @@ fn setting_description_key(setting: Setting) -> &'static str {
         Setting::TextOpacity => "setting.text_opacity.description",
         Setting::GraphOpacity => "setting.graph_opacity.description",
         Setting::OverlayScale => "setting.overlay_scale.description",
+        Setting::MenuScale => "setting.menu_scale.description",
         Setting::Lows => "setting.lows.description",
         Setting::Shown { .. } => "setting.section.description",
         Setting::Graph { .. } => "description.graph",
@@ -1034,6 +1037,7 @@ fn setting_value(setting: Setting, settings: &Settings, texts: &Texts) -> String
         Setting::TextOpacity => return format!("{}%", settings.text_opacity),
         Setting::GraphOpacity => return format!("{}%", settings.graph_opacity),
         Setting::OverlayScale => return format!("{}%", settings.overlay_scale),
+        Setting::MenuScale => return format!("{}%", settings.menu_scale),
         Setting::Lows => match settings.lows {
             Lows::Percentile => "lows.percentile".to_string(),
             Lows::AverageOfWorst => "lows.average_of_worst".to_string(),
@@ -1198,10 +1202,10 @@ mod tests {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
-        press(&mut menu, &mut settings, &[Input::Down; 8]);
-        assert_eq!((menu.tab, menu.row), (0, 6));
+        press(&mut menu, &mut settings, &[Input::Down; 9]);
+        assert_eq!((menu.tab, menu.row), (0, 7));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 6));
+        assert_eq!((menu.tab, menu.row), (0, 7));
         press(&mut menu, &mut settings, &[Input::Right, Input::Right]);
         assert_eq!((menu.tab, menu.row), (1, 0));
         assert_eq!(settings, Settings::default());
@@ -1377,7 +1381,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics"));
-        assert!(row(&screen, 1).ends_with("1/7"));
+        assert!(row(&screen, 1).ends_with("1/8"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
@@ -1391,29 +1395,32 @@ mod tests {
     fn general_tab_offers_how_lows_are_taken() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, 8).starts_with("  Lows"));
-        assert!(row(&screen, 8).ends_with("percentile"));
-        press(&mut menu, &mut settings, &[Input::Down; 6]);
+        assert!(row(&screen, 9).starts_with("  Lows"));
+        assert!(row(&screen, 9).ends_with("percentile"));
+        press(&mut menu, &mut settings, &[Input::Down; 7]);
         press(
             &mut menu,
             &mut settings,
             &[Input::Enter, Input::Right, Input::Enter],
         );
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, 8).ends_with("average of worst"));
+        assert!(row(&screen, 9).ends_with("average of worst"));
     }
 
     #[test]
     fn general_tab_shows_the_opacities_and_the_scale() {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
-        assert!(row(&screen, 4).starts_with("  Window opacity"));
-        assert!(row(&screen, 4).ends_with("theme"));
-        assert!(row(&screen, 5).starts_with("  Text opacity"));
-        assert!(row(&screen, 5).ends_with("100%"));
-        assert!(row(&screen, 6).starts_with("  Graph opacity"));
-        assert!(row(&screen, 6).ends_with("100%"));
-        assert!(row(&screen, 7).starts_with("  Overlay scale"));
-        assert!(row(&screen, 7).ends_with("100%"));
+        let rows = [
+            (4, "  Window opacity", "theme"),
+            (5, "  Text opacity", "100%"),
+            (6, "  Graph opacity", "100%"),
+            (7, "  Overlay scale", "100%"),
+            (8, "  Menu scale", "100%"),
+        ];
+        for (y, label, value) in rows {
+            assert!(row(&screen, y).starts_with(label), "{label}");
+            assert!(row(&screen, y).ends_with(value), "{label}");
+        }
     }
 
     #[test]

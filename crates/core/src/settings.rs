@@ -43,7 +43,7 @@ pub const WINDOW_OPACITIES: [Option<u8>; 12] = [
 /// stops at 20%: fainter text cannot be read over a game.
 pub const CONTENT_OPACITIES: [u8; 9] = [100, 90, 80, 70, 60, 50, 40, 30, 20];
 
-/// Size of the overlay, in percent of the 22 px Terminus. Each step is a
+/// Size of the overlay, in percent of the 22 px Terminus. The menu uses the same steps. Each step is a
 /// Terminus size embedded in `render` (22, 28, 32 px; 200% draws 22 px twice
 /// as large), so strokes stay whole pixels instead of a blurred stretch.
 pub const OVERLAY_SCALES: [u16; 4] = [100, 125, 150, 200];
@@ -60,12 +60,36 @@ pub enum Setting {
     TextOpacity,
     GraphOpacity,
     OverlayScale,
+    MenuScale,
     Lows,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
     Color { block: usize, item: usize },
     Title { block: usize },
+}
+
+/// Where the overlay sits: its distance from the corner of its monitor
+/// nearest to it, so it grows away from that corner when rows are added
+/// and a corner stays a corner. In screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub right: bool,
+    pub bottom: bool,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Off the monitor's outermost pixels, in the top-left corner.
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            right: false,
+            bottom: false,
+            x: 8,
+            y: 8,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +103,9 @@ pub struct Settings {
     pub graph_opacity: u8,
     /// One of `OVERLAY_SCALES`.
     pub overlay_scale: u16,
+    /// One of `OVERLAY_SCALES`, for the menu.
+    pub menu_scale: u16,
+    pub overlay_position: Placement,
     pub lows: Lows,
     pub layout: Layout,
 }
@@ -92,6 +119,8 @@ impl Default for Settings {
             text_opacity: CONTENT_OPACITIES[0],
             graph_opacity: CONTENT_OPACITIES[0],
             overlay_scale: OVERLAY_SCALES[0],
+            menu_scale: OVERLAY_SCALES[0],
+            overlay_position: Placement::default(),
             lows: LOWS[0],
             layout: Layout::default(),
         }
@@ -134,6 +163,9 @@ impl Settings {
             }
             Setting::OverlayScale => {
                 self.overlay_scale = step(&OVERLAY_SCALES, self.overlay_scale, forward);
+            }
+            Setting::MenuScale => {
+                self.menu_scale = step(&OVERLAY_SCALES, self.menu_scale, forward);
             }
             Setting::Lows => self.lows = step(&LOWS, self.lows, forward),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
@@ -308,6 +340,29 @@ mod tests {
         assert_eq!(scales, [125, 150, 200, 100]);
         settings.step(Setting::OverlayScale, false);
         assert_eq!(settings.overlay_scale, 200);
+    }
+
+    #[test]
+    fn menu_scale_cycles_apart_from_the_overlay() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.menu_scale, 100);
+        settings.step(Setting::MenuScale, true);
+        settings.step(Setting::MenuScale, true);
+        assert_eq!((settings.menu_scale, settings.overlay_scale), (150, 100));
+    }
+
+    #[test]
+    fn the_overlay_starts_in_the_top_left_corner() {
+        let position = Settings::default().overlay_position;
+        assert_eq!(
+            position,
+            Placement {
+                right: false,
+                bottom: false,
+                x: 8,
+                y: 8
+            }
+        );
     }
 
     #[test]
