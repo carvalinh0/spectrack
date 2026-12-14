@@ -18,7 +18,7 @@ const LOW_1_PER_MILLE: usize = 990;
 const LOW_01_PER_MILLE: usize = 999;
 
 /// How the 1% and 0.1% lows are taken from the slowest frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Lows {
     /// The frame at the 99th or 99.9th percentile of frame times.
     Percentile,

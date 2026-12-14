@@ -3,7 +3,7 @@
 //! showing an empty row.
 
 /// What a component is; `index` tells apart several of the same kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Frames,
     Cpu,
@@ -30,7 +30,7 @@ pub enum Kind {
     Spectrack,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Component {
     pub kind: Kind,
     pub index: u16,
@@ -42,7 +42,7 @@ impl Component {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Metric {
     Fps,
     /// Frames shown per second with frame generation, generated ones

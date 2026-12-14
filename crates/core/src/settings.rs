@@ -48,6 +48,50 @@ pub const CONTENT_OPACITIES: [u8; 9] = [100, 90, 80, 70, 60, 50, 40, 30, 20];
 /// as large), so strokes stay whole pixels instead of a blurred stretch.
 pub const OVERLAY_SCALES: [u16; 4] = [100, 125, 150, 200];
 
+/// A global key: F1 to F12, with Ctrl held or not. Function keys are what
+/// games bind least, and Ctrl keeps a pair apart on the same key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Shortcut {
+    pub control: bool,
+    /// 1 to 12.
+    pub function: u8,
+}
+
+impl Shortcut {
+    pub fn name(self) -> String {
+        let ctrl = if self.control { "Ctrl+" } else { "" };
+        format!("{ctrl}F{}", self.function)
+    }
+}
+
+/// F1 to F12, then Ctrl+F1 to Ctrl+F12.
+pub const SHORTCUTS: [Shortcut; 24] = {
+    let mut all = [Shortcut {
+        control: false,
+        function: 1,
+    }; 24];
+    let mut i = 0;
+    while i < 24 {
+        all[i] = Shortcut {
+            control: i >= 12,
+            function: (i % 12) as u8 + 1,
+        };
+        i += 1;
+    }
+    all
+};
+
+/// When the overlay is on screen. Only over games by default: Spectrack
+/// starts in the tray and shows itself when a game has the focus (task.md,
+/// "Pedido original").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ShowOverlay {
+    InGames,
+    Always,
+}
+
+pub const SHOW_OVERLAY: [ShowOverlay; 2] = [ShowOverlay::InGames, ShowOverlay::Always];
+
 /// Percentile first: it is the usual definition, and one hitch moves it less.
 pub const LOWS: [Lows; 2] = [Lows::Percentile, Lows::AverageOfWorst];
 
@@ -62,6 +106,9 @@ pub enum Setting {
     OverlayScale,
     MenuScale,
     Lows,
+    MenuKey,
+    HideKey,
+    ShowOverlay,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
     Size { block: usize, item: usize },
@@ -72,7 +119,7 @@ pub enum Setting {
 /// Where the overlay sits: its distance from the corner of its monitor
 /// nearest to it, so it grows away from that corner when rows are added
 /// and a corner stays a corner. In screen pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     pub right: bool,
     pub bottom: bool,
@@ -92,7 +139,10 @@ impl Default for Placement {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Saved as JSON; a field the file lacks, such as one added in a later
+/// version, takes its default.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// `None` follows the language of Windows.
     pub language: Option<Language>,
@@ -107,6 +157,11 @@ pub struct Settings {
     pub menu_scale: u16,
     pub overlay_position: Placement,
     pub lows: Lows,
+    pub menu_key: Shortcut,
+    /// Hides and shows the overlay; Ctrl+F10 by default, since Shift+F10 is
+    /// Windows' context-menu key.
+    pub hide_key: Shortcut,
+    pub show_overlay: ShowOverlay,
     pub layout: Layout,
 }
 
@@ -122,6 +177,15 @@ impl Default for Settings {
             menu_scale: OVERLAY_SCALES[0],
             overlay_position: Placement::default(),
             lows: LOWS[0],
+            menu_key: Shortcut {
+                control: false,
+                function: 10,
+            },
+            hide_key: Shortcut {
+                control: true,
+                function: 10,
+            },
+            show_overlay: SHOW_OVERLAY[0],
             layout: Layout::default(),
         }
     }
@@ -168,6 +232,11 @@ impl Settings {
                 self.menu_scale = step(&OVERLAY_SCALES, self.menu_scale, forward);
             }
             Setting::Lows => self.lows = step(&LOWS, self.lows, forward),
+            Setting::MenuKey => self.menu_key = step_key(self.menu_key, self.hide_key, forward),
+            Setting::HideKey => self.hide_key = step_key(self.hide_key, self.menu_key, forward),
+            Setting::ShowOverlay => {
+                self.show_overlay = step(&SHOW_OVERLAY, self.show_overlay, forward);
+            }
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
             Setting::Graph { block, item } => {
                 let item = self.item(block, item);
@@ -292,6 +361,16 @@ fn neighbour(index: usize, up: bool, len: usize) -> usize {
 
 /// The choice after `current`, or before it when not `forward`, wrapping at
 /// the ends. A `current` not among the choices gives the first.
+/// The next key that is not `other`, so the two keys never collide.
+fn step_key(key: Shortcut, other: Shortcut, forward: bool) -> Shortcut {
+    let next = step(&SHORTCUTS, key, forward);
+    if next == other {
+        step(&SHORTCUTS, next, forward)
+    } else {
+        next
+    }
+}
+
 fn step<T: Copy + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
     let len = choices.len();
     let index = match choices.iter().position(|c| *c == current) {
@@ -305,6 +384,32 @@ fn step<T: Copy + PartialEq>(choices: &[T], current: T, forward: bool) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_cycle_through_f1_to_f12_and_never_take_each_other() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.menu_key.name(), "F10");
+        assert_eq!(settings.hide_key.name(), "Ctrl+F10");
+        settings.step(Setting::MenuKey, true);
+        assert_eq!(settings.menu_key.name(), "F11");
+        // Ctrl+F10 forward is Ctrl+F11, the menu key, so the hide key skips it.
+        settings.menu_key = Shortcut {
+            control: true,
+            function: 11,
+        };
+        settings.step(Setting::HideKey, true);
+        assert_eq!(settings.hide_key.name(), "Ctrl+F12");
+        let names: Vec<String> = SHORTCUTS.iter().map(|key| key.name()).collect();
+        assert_eq!((names[0].as_str(), names[23].as_str()), ("F1", "Ctrl+F12"));
+    }
+
+    #[test]
+    fn the_overlay_shows_only_in_games_unless_asked() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.show_overlay, ShowOverlay::InGames);
+        settings.step(Setting::ShowOverlay, true);
+        assert_eq!(settings.show_overlay, ShowOverlay::Always);
+    }
     use crate::display::{Graph, Size};
     use crate::reading::{Component, Kind, Metric};
     use crate::theme::Theme;

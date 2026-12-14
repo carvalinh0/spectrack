@@ -47,7 +47,7 @@ pub struct BridgeSensor {
 
 /// A sensor seen since Spectrack started; its index in `Layout::bridge` is
 /// the index of its `Kind::Bridge` component.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BridgeEntry {
     pub key: String,
     pub group: String,

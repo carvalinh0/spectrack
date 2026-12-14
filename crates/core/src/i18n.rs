@@ -8,7 +8,7 @@ const PT_BR: &str = include_str!("../locales/pt-BR.json");
 const ZH_CN: &str = include_str!("../locales/zh-CN.json");
 const ZH_TW: &str = include_str!("../locales/zh-TW.json");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Language {
     En,
     PtBr,
