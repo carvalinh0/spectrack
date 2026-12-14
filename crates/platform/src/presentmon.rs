@@ -3,7 +3,6 @@
 //! `core` parses. PresentMon reads the frames from ETW, so nothing runs
 //! inside the game (user ruling, 2026-12-13).
 
-use crate::elevation::elevated;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -11,45 +10,54 @@ use std::process::{Child, Command, Stdio};
 use std::ptr::null;
 use std::sync::mpsc::{self, Receiver, TryIter};
 use std::thread;
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::System::Diagnostics::Etw::{
+    CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+};
 
 /// Shipped next to `spectrack.exe`.
 const EXECUTABLE: &str = "PresentMon.exe";
 
 /// Our own trace session, so a PresentMon the user runs keeps its own.
-/// `--stop_existing_session` frees it when a crashed Spectrack left it
-/// behind.
+const SESSION: &str = "Spectrack";
+
+/// `--stop_existing_session` frees the session when a crashed Spectrack
+/// left it behind.
 const ARGUMENTS: [&str; 9] = [
     "--output_stdout",
     "--no_console_stats",
     "--stop_existing_session",
     "--session_name",
-    "Spectrack",
+    SESSION,
     "--track_frame_type",
     "--track_pc_latency",
     "--exclude",
     "spectrack.exe",
 ];
 
+/// Spectrack runs only elevated (see `relaunch_elevated`), so a stop is
+/// never for want of rights.
 pub enum FramesStatus {
     Running,
-    /// PresentMon stopped and this process is not elevated: ETW tracing
-    /// needs administrator rights or the "Performance Log Users" group.
-    NeedsAdmin,
-    /// PresentMon stopped for another reason.
     Stopped,
 }
 
 pub struct PresentMon {
     child: Child,
     lines: Receiver<String>,
-    /// Closing it ends PresentMon, also when Spectrack is killed, so no
-    /// trace session is left running.
+    /// Closing it ends PresentMon also when Spectrack is killed. Its trace
+    /// session outlives it until `stop_session` or the next start.
     _job: OwnedHandle,
 }
 
@@ -59,16 +67,23 @@ impl PresentMon {
     pub fn start() -> io::Result<Self> {
         let path = std::env::current_exe()?.with_file_name(EXECUTABLE);
         let job = kill_on_close_job()?;
+        // Suspended until it is in the job: a Spectrack killed in between
+        // would otherwise leave it running.
         let mut child = Command::new(path)
             .args(ARGUMENTS)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()?;
         // SAFETY: both handles are live for the call.
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
-            let error = io::Error::last_os_error();
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0;
+        let started = match assigned {
+            true => resume(child.id()),
+            false => Err(io::Error::last_os_error()),
+        };
+        if let Err(error) = started {
             let _ = child.kill();
             return Err(error);
         }
@@ -91,9 +106,93 @@ impl PresentMon {
     pub fn status(&mut self) -> FramesStatus {
         match self.child.try_wait() {
             Ok(None) => FramesStatus::Running,
-            _ if !elevated() => FramesStatus::NeedsAdmin,
             _ => FramesStatus::Stopped,
         }
+    }
+}
+
+impl Drop for PresentMon {
+    /// A killed PresentMon leaves its trace session running, with its
+    /// buffers, so the session is stopped by name as well.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        stop_session();
+    }
+}
+
+/// Stops PresentMon's trace session, if it runs. Windows writes the
+/// session's name and log file back on a stop, so the buffer has room for
+/// both at their longest, 1024 characters each.
+pub(crate) fn stop_session() {
+    const ROOM: usize = 1024;
+    #[repr(C)]
+    struct Stop {
+        properties: EVENT_TRACE_PROPERTIES,
+        names: [u16; 2 * ROOM],
+    }
+    let mut stop = Box::new(Stop {
+        properties: EVENT_TRACE_PROPERTIES::default(),
+        names: [0; 2 * ROOM],
+    });
+    let header = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+    stop.properties.Wnode.BufferSize = size_of::<Stop>() as u32;
+    stop.properties.LoggerNameOffset = header;
+    stop.properties.LogFileNameOffset = header + (ROOM * 2) as u32;
+    let name: Vec<u16> = SESSION.encode_utf16().chain([0]).collect();
+    // SAFETY: `stop` is as large as its `BufferSize` says and `name` is
+    // null-terminated; both outlive the call. A session that does not run
+    // is an error we ignore.
+    unsafe {
+        ControlTraceW(
+            CONTROLTRACE_HANDLE { Value: 0 },
+            name.as_ptr(),
+            &mut stop.properties,
+            EVENT_TRACE_CONTROL_STOP,
+        )
+    };
+}
+
+/// Resumes the one thread of a process created suspended.
+fn resume(process_id: u32) -> io::Result<()> {
+    // SAFETY: plain call; the handle is owned below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new handle this function owns.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a live snapshot and an entry whose size is set.
+    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == process_id {
+            return resume_thread(entry.th32ThreadID);
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "PresentMon has no thread",
+    ))
+}
+
+fn resume_thread(thread_id: u32) -> io::Result<()> {
+    // SAFETY: plain call; the handle is owned below.
+    let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
+    if thread.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new handle this function owns.
+    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+    // SAFETY: a live thread handle with the right to resume.
+    match unsafe { ResumeThread(thread.as_raw_handle()) } {
+        u32::MAX => Err(io::Error::last_os_error()),
+        _ => Ok(()),
     }
 }
 

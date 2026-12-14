@@ -226,14 +226,13 @@ impl KernelTrace {
             return Some(());
         }
         let (base, size) = (read.pointer(0)?, read.pointer(p)?);
+        // A malformed event would overflow, and a panic in ETW's callback
+        // ends the program.
+        let end = base.checked_add(size)?;
         let path = read.utf16(3 * p + 32)?;
         let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
         self.drivers.retain(|d| d.base != base);
-        self.drivers.push(Driver {
-            base,
-            end: base + size,
-            name,
-        });
+        self.drivers.push(Driver { base, end, name });
         Some(())
     }
 }
@@ -619,6 +618,14 @@ mod tests {
             .map(|r| r.value)
             .collect();
         assert_eq!(values, [Some(Value::Number(1.0)), Some(Value::Number(2.0))]);
+    }
+
+    #[test]
+    fn an_image_past_the_end_of_the_address_space_is_ignored() {
+        let mut trace = KernelTrace::default();
+        let image = image(u64::MAX - 0x10, 0x100, 0, r"\SystemRoot\bad.sys");
+        trace.push(&event(IMAGE, IMAGE_LOAD, 0, &image));
+        assert!(trace.drivers.is_empty());
     }
 
     #[test]

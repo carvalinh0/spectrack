@@ -297,6 +297,7 @@
   "support.needs_admin.description": "Execute o Spectrack como administrador para ler esta métrica.",
   "support.needs_pawnio.description": "Requer o Spectrack como administrador e o driver PawnIO instalado.",
   "error.needs_admin": "O Spectrack precisa de direitos de administrador para ler os quadros e os sensores. Abra de novo e permita quando o Windows perguntar.",
+  "error.already_running": "O Spectrack já está aberto. O menu dele abre pelo ícone na bandeja.",
   "error.config_unreadable": "Não foi possível ler as configurações salvas. O Spectrack começa com o padrão; o arquivo antigo ficou como config.json.bak.",
   "error.config_not_saved": "Não foi possível ler as configurações salvas ({error}). O Spectrack começa com o padrão e desta vez não salva nada, para o arquivo ficar como está.",
   "error.windows_failed": "O Spectrack não conseguiu abrir suas janelas e vai fechar: {error}",

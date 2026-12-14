@@ -297,6 +297,7 @@
   "support.needs_admin.description": "Run Spectrack as administrator to read this metric.",
   "support.needs_pawnio.description": "Needs Spectrack run as administrator and the PawnIO driver installed.",
   "error.needs_admin": "Spectrack needs administrator rights to read frames and sensors. Open it again and allow it when Windows asks.",
+  "error.already_running": "Spectrack is already running. Its menu opens from the tray icon.",
   "error.config_unreadable": "The saved settings could not be read. Spectrack starts with the defaults; the old file was kept as config.json.bak.",
   "error.config_not_saved": "The saved settings could not be read ({error}). Spectrack starts with the defaults and saves nothing this time, so the file stays as it is.",
   "error.windows_failed": "Spectrack could not open its windows and closes: {error}",

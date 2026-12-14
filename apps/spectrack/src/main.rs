@@ -76,6 +76,17 @@ fn main() -> std::io::Result<()> {
             return Err(error);
         }
     }
+    // Kept to the end of `main`. When Windows cannot tell, this copy runs.
+    let _instance = match spectrack_platform::single_instance() {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => {
+            let language = Language::from_locale_name(&spectrack_platform::user_language());
+            spectrack_platform::alert(Texts::load(language).get("error.already_running"));
+            return Ok(());
+        }
+        Err(_) => None,
+    };
+    spectrack_platform::stop_traces_on_panic();
     let mut frames = Frames::start();
     frames.update();
     let gpus = GpuReader::start();
@@ -736,7 +747,6 @@ impl Frames {
             }
             self.support = match presentmon.status() {
                 FramesStatus::Running => Support::Yes,
-                FramesStatus::NeedsAdmin => Support::NeedsAdmin,
                 FramesStatus::Stopped => Support::Unsupported,
             };
         }
