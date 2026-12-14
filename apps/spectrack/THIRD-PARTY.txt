@@ -1,0 +1,32 @@
+Spectrack is free software under the GNU General Public License version 3
+(LICENSE, next to spectrack.exe). The installer also carries these programs
+and files from other projects, unmodified, under their own licenses. Their
+license texts are in this folder.
+
+PresentMon 2.6.1 (PresentMon.exe)
+  Intel Corporation. MIT License: PresentMon-LICENSE.txt
+  Source: https://github.com/GameTechDev/PresentMon/tree/v2.6.1
+  Spectrack runs it to read frame times.
+
+PawnIO modules 0.2.12 (AMDFamily17.bin, RyzenSMU.bin, LpcIO.bin,
+SmbusPIIX4.bin, IntelMSR.bin)
+  namazso. GNU Lesser General Public License 2.1 or later: PawnIO.Modules-COPYING
+  Source: https://github.com/namazso/PawnIO.Modules/tree/0.2.12
+  Spectrack loads them into the PawnIO driver to read CPU, motherboard and
+  memory sensors.
+
+PawnIO 2.2.0 (driver, installed by its official setup when missing)
+  namazso. GNU General Public License 2 or later, with a linking exception:
+  PawnIO-COPYING
+  Source: https://github.com/namazso/PawnIO/tree/2.2.0
+  Setup: https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0
+  It is installed for the whole system and stays when Spectrack is removed,
+  as other programs use it too. Remove it from Windows Settings, Apps
+  ("PawnIO").
+
+Terminus Font (embedded in spectrack.exe)
+  Dimitar Toshkov Zhekov. SIL Open Font License 1.1: OFL-Terminus.txt
+
+GNU Unifont 18.0.02, a subset of its Chinese glyphs (embedded in spectrack.exe)
+  Roman Czyborra, Paul Hardy and contributors. SIL Open Font License 1.1:
+  OFL-Unifont.txt
