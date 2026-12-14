@@ -73,12 +73,6 @@ impl FrameWindow {
         }
     }
 
-    /// The newest `count` frame times, oldest first, for the graph.
-    pub fn latest(&self, count: usize) -> Vec<f32> {
-        let skip = self.times_ms.len().saturating_sub(count);
-        self.times_ms.iter().skip(skip).copied().collect()
-    }
-
     /// Frames and their summed time over the last `CURRENT_MS`, newest
     /// first, or the whole window when it is shorter.
     fn current(&self) -> (usize, f64) {
@@ -184,12 +178,5 @@ mod tests {
         assert_eq!(summary.fps, Some(100.0));
         assert_eq!(summary.frame_time_ms, Some(10.0));
         assert_eq!(summary.low_1_fps, Some(50.0));
-    }
-
-    #[test]
-    fn latest_returns_the_newest_frames_oldest_first() {
-        let window = window(&[(1, 1.0), (1, 2.0), (1, 3.0)]);
-        assert_eq!(window.latest(2), vec![2.0, 3.0]);
-        assert_eq!(window.latest(5), vec![1.0, 2.0, 3.0]);
     }
 }

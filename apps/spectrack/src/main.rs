@@ -26,6 +26,7 @@ use spectrack_core::history::Histories;
 use spectrack_core::i18n::{Language, Texts};
 use spectrack_core::kernel;
 use spectrack_core::memory;
+use spectrack_core::playback::Playback;
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
@@ -39,6 +40,7 @@ use spectrack_platform::{
 };
 use spectrack_render::{Fonts, Opacity, overlay_size};
 use spectrack_ui::{Action, Input, Menu, Screen};
+use std::time::Instant;
 
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
 const GRAPH_FRAMES: usize = 110;
@@ -196,6 +198,7 @@ impl App for Spectrack {
             }
             Event::GraphTick => {
                 self.frames.update();
+                self.frames.move_playhead();
                 self.move_frame_time_graph();
                 return !self.hidden;
             }
@@ -331,6 +334,12 @@ struct Frames {
     support: Support,
     /// The program in focus, kept while Spectrack's own menu has the focus.
     process_id: Option<u32>,
+    /// Plays the frames back at their own pace, see `Playback`.
+    playback: Playback,
+    /// The frame-time graph shows the frames presented by then.
+    graph_until_ms: f64,
+    /// When the playhead last moved.
+    graph_moved: Option<Instant>,
 }
 
 impl Frames {
@@ -346,6 +355,9 @@ impl Frames {
             columns: None,
             capture: Capture::default(),
             process_id: None,
+            playback: Playback::default(),
+            graph_until_ms: 0.0,
+            graph_moved: None,
         }
     }
 
@@ -373,18 +385,30 @@ impl Frames {
         }
     }
 
+    /// Moves the frame-time graph's playhead on by the time that passed.
+    fn move_playhead(&mut self) {
+        let now = Instant::now();
+        let elapsed_ms = self
+            .graph_moved
+            .map_or(0.0, |before| (now - before).as_secs_f64() * 1000.0);
+        self.graph_moved = Some(now);
+        self.graph_until_ms = self.playback.advance(elapsed_ms, self.capture.newest_ms());
+    }
+
     fn summary(&self, lows: Lows) -> Option<ProcessSummary> {
         self.capture.summary(self.process_id?, lows)
     }
 
     fn history(&self) -> Vec<f32> {
-        self.process_id
-            .map_or_else(Vec::new, |id| self.capture.latest(id, GRAPH_FRAMES))
+        self.process_id.map_or_else(Vec::new, |id| {
+            self.capture.latest(id, GRAPH_FRAMES, self.graph_until_ms)
+        })
     }
 
     fn generated_history(&self) -> Vec<f32> {
         self.process_id.map_or_else(Vec::new, |id| {
-            self.capture.latest_generated(id, GRAPH_FRAMES)
+            self.capture
+                .latest_generated(id, GRAPH_FRAMES, self.graph_until_ms)
         })
     }
 }
