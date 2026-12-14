@@ -1,3 +1,3 @@
 // The logo, for Explorer, the taskbar and the tray (crates/platform/src/tray.rs
-// loads it by this id). Built from assets/spectrack.svg by assets/icon.ps1.
+// loads it by this id). Built from assets/spectrack.png by assets/icon.ps1.
 1 ICON "assets/spectrack.ico"
