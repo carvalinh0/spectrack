@@ -38,7 +38,7 @@ impl Rgb {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub background: Rgb,
     /// 0 is invisible, 255 is opaque.
@@ -111,6 +111,44 @@ const COLORS: [(&str, ColorField); 16] = [
     ("separator", |t| &mut t.separator),
     ("note", |t| &mut t.note),
 ];
+
+/// The colors' names in a theme file, in the order the menu lists them for
+/// editing; an index here is what `Theme::color` takes.
+pub const COLOR_NAMES: [&str; COLORS.len()] = {
+    let mut names = [""; COLORS.len()];
+    let mut index = 0;
+    while index < COLORS.len() {
+        names[index] = COLORS[index].0;
+        index += 1;
+    }
+    names
+};
+
+impl Theme {
+    /// The color at `index` in `COLOR_NAMES`.
+    pub fn color(&self, index: usize) -> Rgb {
+        *(COLORS[index].1)(&mut self.clone())
+    }
+
+    pub fn set_color(&mut self, index: usize, rgb: Rgb) {
+        *(COLORS[index].1)(self) = rgb;
+    }
+
+    /// The theme as a file of this version, with every field, so it reads
+    /// back whole: what Export copies and an edited theme is saved as.
+    pub fn to_json(&self, name: Option<&str>) -> String {
+        let mut fields = serde_json::Map::new();
+        fields.insert("version".into(), THEME_VERSION.into());
+        if let Some(name) = name {
+            fields.insert("name".into(), name.into());
+        }
+        fields.insert("background_alpha".into(), self.background_alpha.into());
+        for (index, name) in COLOR_NAMES.iter().enumerate() {
+            fields.insert((*name).into(), self.color(index).hex().into());
+        }
+        serde_json::to_string_pretty(&fields).unwrap_or_default()
+    }
+}
 
 /// A theme as read from its JSON file: a flat object with `version`, an
 /// optional `name`, `background_alpha` (0 to 255) and colors as `#RRGGBB`.
@@ -250,6 +288,23 @@ pub fn file_stem(name: &str) -> String {
     }
 }
 
+/// The file stem of `name`, numbered from 2 when a theme file is already
+/// called that: case is ignored, as Windows file names ignore it.
+pub fn free_stem(name: &str, taken: &[String]) -> String {
+    let stem = file_stem(name);
+    let is_taken = |candidate: &str| {
+        let candidate = candidate.to_lowercase();
+        taken.iter().any(|name| name.to_lowercase() == candidate)
+    };
+    (1..)
+        .map(|number| match number {
+            1 => stem.clone(),
+            _ => format!("{stem} {number}"),
+        })
+        .find(|candidate| !is_taken(candidate))
+        .unwrap_or(stem)
+}
+
 fn raw_github(link: &str) -> String {
     let Some(path) = link.strip_prefix("https://github.com/") else {
         return link.to_string();
@@ -266,6 +321,39 @@ fn raw_github(link: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_theme_file_takes_a_number_when_its_name_is_taken() {
+        let taken = ["My theme".to_string(), "my theme 2".to_string()];
+        assert_eq!(free_stem("Night", &taken), "Night");
+        assert_eq!(free_stem("My theme", &taken), "My theme 3");
+    }
+
+    #[test]
+    fn a_color_is_read_and_set_by_its_place_in_the_file() {
+        let cpu = COLOR_NAMES.iter().position(|&name| name == "cpu").unwrap();
+        let mut theme = Theme::default();
+        assert_eq!(theme.color(cpu), Theme::default().cpu);
+        theme.set_color(cpu, Rgb(1, 2, 3));
+        assert_eq!(theme.cpu, Rgb(1, 2, 3));
+        assert_eq!(theme.gpu, Theme::default().gpu);
+    }
+
+    #[test]
+    fn an_exported_theme_reads_back_whole_with_its_name() {
+        let theme = Theme {
+            background_alpha: 12,
+            note: Rgb(0xAB, 0xCD, 0xEF),
+            ..Theme::default()
+        };
+        let file = ThemeFile::parse(&theme.to_json(Some("Mine"))).unwrap();
+        assert_eq!(file.theme, theme);
+        assert_eq!(file.name.as_deref(), Some("Mine"));
+        assert_eq!(file.version, THEME_VERSION);
+        assert!(file.ignored.is_empty());
+        let unnamed = ThemeFile::parse(&theme.to_json(None)).unwrap();
+        assert_eq!(unnamed.name, None);
+    }
 
     #[test]
     fn hex_is_read_with_or_without_the_hash_and_written_back() {

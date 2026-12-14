@@ -268,7 +268,7 @@ impl App for Spectrack {
                     None => {
                         let fonts = self.installed_fonts().iter();
                         let fonts = fonts.map(|(name, _)| name.clone()).collect();
-                        Some(Menu::new(self.theme_names(), fonts))
+                        Some(Menu::new(self.theme_names(), fonts, self.theme.clone()))
                     }
                 };
                 return true;
@@ -315,6 +315,19 @@ impl App for Spectrack {
             Action::Copy(text) => {
                 let answer = match spectrack_platform::set_clipboard_text(&text) {
                     true => "info.copied",
+                    false => "info.copy_failed",
+                };
+                menu.set_message(texts.get(answer).to_string());
+                return true;
+            }
+            Action::SaveTheme(theme) => {
+                self.save_edited_theme(theme);
+                return true;
+            }
+            Action::ExportTheme => {
+                let text = self.theme.to_json(self.settings.theme.as_deref());
+                let answer = match spectrack_platform::set_clipboard_text(&text) {
+                    true => "theme.exported",
                     false => "info.copy_failed",
                 };
                 menu.set_message(texts.get(answer).to_string());
@@ -402,16 +415,7 @@ impl Spectrack {
             .map_err(|error| texts.get("theme.invalid").replace("{error}", &error))?;
         let name = file.name.clone().unwrap_or_else(|| source_name(source));
         let stem = theme::file_stem(&name);
-        let folder = spectrack_platform::themes_folder().ok_or_else(|| {
-            texts
-                .get("theme.unreadable")
-                .replace("{error}", "%APPDATA%")
-        })?;
-        spectrack_platform::save_theme(&folder, &stem, text).map_err(|error| {
-            texts
-                .get("theme.unreadable")
-                .replace("{error}", &error.to_string())
-        })?;
+        store_theme(&stem, text, texts)?;
         self.settings.theme = Some(stem.clone());
         self.save();
         let message = match file.ignored.is_empty() {
@@ -422,6 +426,37 @@ impl Spectrack {
             .replace("{name}", &stem)
             .replace("{version}", &file.version.to_string())
             .replace("{fields}", &file.ignored.join(", ")))
+    }
+
+    /// Saves an edited theme over the imported one in use, or, when the
+    /// built-in one is in use, as a new copy that is then in use: the
+    /// built-in theme has no file to change (user ruling, 2026-12-14).
+    fn save_edited_theme(&mut self, edited: Theme) {
+        let texts = self.texts();
+        let message = match &self.settings.theme {
+            None if edited == Theme::default() => texts.get("theme.default_already").to_string(),
+            _ => self
+                .write_edited_theme(edited, &texts)
+                .unwrap_or_else(|error| error),
+        };
+        let names = self.theme_names();
+        if let Some(menu) = &mut self.menu {
+            menu.set_themes(names);
+            menu.set_message(message);
+        }
+    }
+
+    fn write_edited_theme(&mut self, edited: Theme, texts: &Texts) -> Result<String, String> {
+        let stem = match &self.settings.theme {
+            Some(stem) => stem.clone(),
+            None => theme::free_stem(texts.get("theme.copy_name"), &self.theme_names()),
+        };
+        store_theme(&stem, &edited.to_json(Some(&stem)), texts)?;
+        self.settings.theme = Some(stem.clone());
+        self.theme_name = Some(stem.clone());
+        self.theme = edited;
+        self.save();
+        Ok(texts.get("theme.saved").replace("{name}", &stem))
     }
 
     /// The theme the settings name, read again when they name another; the
@@ -442,6 +477,9 @@ impl Spectrack {
             .and_then(|text| ThemeFile::parse(&text).ok())
             .map(|file| file.theme)
             .unwrap_or_default();
+        if let Some(menu) = &mut self.menu {
+            menu.set_theme(self.theme.clone());
+        }
     }
 
     /// Saves the settings, as changes are made rather than only at exit, so
@@ -517,6 +555,20 @@ impl Spectrack {
 }
 
 /// The theme's text, or the menu's message for why there is none.
+/// Keeps a theme file in the themes folder; the error is the menu's message.
+fn store_theme(stem: &str, text: &str, texts: &Texts) -> Result<(), String> {
+    let folder = spectrack_platform::themes_folder().ok_or_else(|| {
+        texts
+            .get("theme.unreadable")
+            .replace("{error}", "%APPDATA%")
+    })?;
+    spectrack_platform::save_theme(&folder, stem, text).map_err(|error| {
+        texts
+            .get("theme.unreadable")
+            .replace("{error}", &error.to_string())
+    })
+}
+
 fn fetch_theme(source: &ThemeSource, texts: &Texts) -> Result<String, String> {
     let read = match source {
         ThemeSource::Insecure => return Err(texts.get("theme.not_https").to_string()),

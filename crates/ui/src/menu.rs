@@ -19,7 +19,7 @@ use spectrack_core::frames::Lows;
 use spectrack_core::i18n::Texts;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::{Anchor, FontChoice, ProfileName, Setting, Settings};
-use spectrack_core::theme::{Rgb, Theme};
+use spectrack_core::theme::{COLOR_NAMES, Rgb, Theme};
 use spectrack_render::Primitive;
 use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
@@ -75,9 +75,7 @@ impl Tab {
                 Row::Setting(Setting::MenuKey),
                 Row::Setting(Setting::HideKey),
                 Row::Setting(Setting::Anchor),
-                Row::Setting(Setting::Theme),
-                Row::Setting(Setting::Font),
-                Row::Edit(Field::ImportTheme),
+                Row::Open(Target::Personalization),
             ],
             Tab::Profiles => (0..settings.profiles.len())
                 .map(|profile| Row::Open(Target::Profile(profile)))
@@ -237,6 +235,10 @@ enum Target {
     /// The [ + ] of a block: the metrics it can add.
     Add(usize),
     Profile(usize),
+    /// The theme, its import and export, and the font (user ruling, 2026-12-14).
+    Personalization,
+    /// The colors of the theme in use, under Personalization.
+    ThemeColors,
 }
 
 /// What Enter does at once on a row of its own.
@@ -248,6 +250,10 @@ enum Command {
     DeleteItem(usize, usize),
     UseProfile(usize),
     DeleteProfile(usize),
+    /// Copies the theme in use, as a file, to the clipboard.
+    ExportTheme,
+    /// Puts the default colors back in the theme being edited.
+    ResetTheme,
 }
 
 /// A text the user types.
@@ -264,6 +270,10 @@ enum Field {
     NewProfile,
     /// A theme file or link, which the app imports.
     ImportTheme,
+    /// A color of the theme, by its index in `COLOR_NAMES`, as `#RRGGBB`.
+    ThemeColor(usize),
+    /// The theme's background opacity, 0 to 255.
+    ThemeAlpha,
 }
 
 /// What Enter does on a row.
@@ -323,6 +333,11 @@ pub enum Action {
     ImportTheme(String),
     /// Put this text on the clipboard, and answer with `set_message`.
     Copy(String),
+    /// Save this theme in place of the one in use, or as an editable copy
+    /// of the built-in one, and answer with `set_message`.
+    SaveTheme(Theme),
+    /// Copy the theme in use to the clipboard, and answer with `set_message`.
+    ExportTheme,
 }
 
 /// Which tab and row are selected, the first row shown, the page open over
@@ -343,17 +358,20 @@ pub struct Menu {
     /// they were when the menu opened.
     themes: Vec<String>,
     fonts: Vec<String>,
+    /// The theme in use, as the colors page shows and edits it.
+    theme: Theme,
     /// The app's answer to the last action, until the next input.
     message: Option<String>,
 }
 
 impl Menu {
     /// The menu as it opens, offering these imported themes and installed
-    /// fonts besides the built-in ones.
-    pub fn new(themes: Vec<String>, fonts: Vec<String>) -> Self {
+    /// fonts besides the built-in ones, with the theme in use.
+    pub fn new(themes: Vec<String>, fonts: Vec<String>, theme: Theme) -> Self {
         Self {
             themes,
             fonts,
+            theme,
             ..Self::default()
         }
     }
@@ -367,6 +385,11 @@ impl Menu {
     /// The imported themes, again after an import added one.
     pub fn set_themes(&mut self, themes: Vec<String>) {
         self.themes = themes;
+    }
+
+    /// The theme in use, again after it was changed, saved or chosen.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
     }
 
     /// Up and Down move between rows, Left and Right between tabs, both
@@ -416,7 +439,9 @@ impl Menu {
                 self.select_tab((self.tab + 1).min(TABS.len() - 1));
             }
             Input::Enter => return self.activate(settings, snapshot, texts),
-            Input::Escape if self.page.is_some() => self.page = None,
+            Input::Escape if self.page.is_some() => {
+                self.page = self.page.and_then(|page| parent(page, settings));
+            }
             Input::Escape => return Action::Close,
             Input::MoveUp => self.move_row(true, settings),
             Input::MoveDown => self.move_row(false, settings),
@@ -543,13 +568,17 @@ impl Menu {
                     theme.value,
                 ),
                 (None, true) if self.choosing.is_some() => {
-                    let shown = value(*row, settings, snapshot, texts);
+                    let shown = value(*row, settings, snapshot, &self.theme, texts);
                     (format!("< {shown} >"), theme.value)
                 }
-                _ if support(*row, layout, snapshot) != Support::Yes => {
-                    (value(*row, settings, snapshot, texts), theme.text)
-                }
-                _ => (value(*row, settings, snapshot, texts), theme.value),
+                _ if support(*row, layout, snapshot) != Support::Yes => (
+                    value(*row, settings, snapshot, &self.theme, texts),
+                    theme.text,
+                ),
+                _ => (
+                    value(*row, settings, snapshot, &self.theme, texts),
+                    theme.value,
+                ),
             };
             put(buffer, VALUE_X, y, &value, rgb);
         }
@@ -665,7 +694,13 @@ impl Menu {
                 return true;
             }
             Input::Click { column, row } if row == self.selected_y() => {
-                let shown = value(Row::Setting(setting), settings, snapshot, texts);
+                let shown = value(
+                    Row::Setting(setting),
+                    settings,
+                    snapshot,
+                    &self.theme,
+                    texts,
+                );
                 match arrow_at(column, &shown) {
                     Some(forward) => forward,
                     None => return self.choosing.take().is_some(),
@@ -704,17 +739,23 @@ impl Menu {
                     });
                 }
             }
-            Row::Edit(field) => self.editing = Some(field_text(field, settings)),
-            Row::Do(command) => self.run(command, settings),
+            Row::Edit(field) => self.editing = Some(field_text(field, settings, &self.theme)),
+            Row::Do(command) => return self.run(command, settings),
         }
         Action::Stay
     }
 
     /// Adds, deletes or puts a profile in use, then goes back to the list,
     /// whose cursor stays in place: on the added metric, or on what followed
-    /// the deleted row.
-    fn run(&mut self, command: Command, settings: &mut Settings) {
+    /// the deleted row. The theme commands stay on their page and hand the
+    /// theme to the app.
+    fn run(&mut self, command: Command, settings: &mut Settings) -> Action {
         match command {
+            Command::ExportTheme => return Action::ExportTheme,
+            Command::ResetTheme => {
+                self.theme = Theme::default();
+                return Action::SaveTheme(self.theme.clone());
+            }
             Command::Add(block, index) => {
                 let item = settings.layout.addable(block).swap_remove(index);
                 settings.add_item(block, item);
@@ -727,6 +768,7 @@ impl Menu {
         self.search.clear();
         self.page = None;
         self.row = self.row.min(self.rows(settings).len() - 1);
+        Action::Stay
     }
 
     /// While typing, Enter keeps the text and Esc drops it. A character that
@@ -742,6 +784,9 @@ impl Menu {
             Input::Enter if field == Field::ImportTheme => {
                 return Action::ImportTheme(self.editing.take().unwrap_or_default());
             }
+            Input::Enter if matches!(field, Field::ThemeColor(_) | Field::ThemeAlpha) => {
+                return self.keep_theme(field);
+            }
             Input::Char(ch) if accepts(field, text, ch) => text.push(ch),
             Input::Backspace => {
                 text.pop();
@@ -751,6 +796,21 @@ impl Menu {
             _ => {}
         }
         Action::Stay
+    }
+
+    /// A typed theme value that fits goes to the app to save; one that does
+    /// not keeps typing going, and the same value changes nothing.
+    fn keep_theme(&mut self, field: Field) -> Action {
+        let text = self.editing.as_deref().unwrap_or_default();
+        let Some(theme) = edited_theme(field, text, &self.theme) else {
+            return Action::Stay;
+        };
+        self.editing = None;
+        if theme == self.theme {
+            return Action::Stay;
+        }
+        self.theme = theme.clone();
+        Action::SaveTheme(theme)
     }
 
     /// The selection follows the moved row.
@@ -826,6 +886,12 @@ impl Menu {
                 texts.get("menu.search").replace("{text}", &self.search)
             ),
             Some(Target::Profile(profile)) => profile_name(settings, profile, texts),
+            Some(Target::Personalization) => texts.get("setting.personalization").to_string(),
+            Some(Target::ThemeColors) => format!(
+                "{} / {}",
+                texts.get("setting.personalization"),
+                texts.get("setting.edit_theme")
+            ),
         }
     }
 
@@ -920,6 +986,16 @@ fn profile_name(settings: &Settings, profile: usize, texts: &Texts) -> String {
 fn page_rows(target: Target, settings: &Settings) -> Vec<Row> {
     let layout = &settings.layout;
     let (mut rows, delete) = match target {
+        Target::Personalization => {
+            return vec![
+                Row::Setting(Setting::Theme),
+                Row::Open(Target::ThemeColors),
+                Row::Edit(Field::ImportTheme),
+                Row::Do(Command::ExportTheme),
+                Row::Setting(Setting::Font),
+            ];
+        }
+        Target::ThemeColors => return theme_rows(),
         Target::Profile(profile) => (
             vec![
                 Row::Do(Command::UseProfile(profile)),
@@ -941,6 +1017,48 @@ fn page_rows(target: Target, settings: &Settings) -> Vec<Row> {
     };
     rows.push(Row::Do(delete));
     rows
+}
+
+/// The background, its opacity, the other colors as a theme file names
+/// them, and Reset.
+fn theme_rows() -> Vec<Row> {
+    let colors = (1..COLOR_NAMES.len()).map(|index| Row::Edit(Field::ThemeColor(index)));
+    [
+        Row::Edit(Field::ThemeColor(0)),
+        Row::Edit(Field::ThemeAlpha),
+    ]
+    .into_iter()
+    .chain(colors)
+    .chain([Row::Do(Command::ResetTheme)])
+    .collect()
+}
+
+/// The page Esc goes back to: the colors return to Personalization, on
+/// their own row; every other page to its tab.
+fn parent(page: Page, settings: &Settings) -> Option<Page> {
+    let back = match page.target {
+        Target::ThemeColors => Target::Personalization,
+        _ => return None,
+    };
+    let rows = page_rows(back, settings);
+    let row = rows.iter().position(|row| *row == Row::Open(page.target));
+    Some(Page {
+        target: back,
+        row: row.unwrap_or_default(),
+        top: 0,
+    })
+}
+
+/// The theme with the typed value; `None` for a color that is not whole or
+/// an opacity over 255.
+fn edited_theme(field: Field, text: &str, theme: &Theme) -> Option<Theme> {
+    let mut theme = theme.clone();
+    match field {
+        Field::ThemeColor(index) => theme.set_color(index, Rgb::from_hex(text)?),
+        Field::ThemeAlpha => theme.background_alpha = text.parse().ok()?,
+        _ => return None,
+    }
+    Some(theme)
 }
 
 fn block_rows(layout: &Layout, block: usize) -> Vec<Row> {
@@ -990,7 +1108,7 @@ fn support(row: Row, layout: &Layout, snapshot: &Snapshot) -> Support {
     }
 }
 
-fn field_text(field: Field, settings: &Settings) -> String {
+fn field_text(field: Field, settings: &Settings, theme: &Theme) -> String {
     let layout = &settings.layout;
     match field {
         Field::Label(block, item) => item_of(layout, block, item)
@@ -1007,6 +1125,8 @@ fn field_text(field: Field, settings: &Settings) -> String {
             _ => String::new(),
         },
         Field::NewCategory | Field::NewProfile | Field::ImportTheme => String::new(),
+        Field::ThemeColor(index) => theme.color(index).hex(),
+        Field::ThemeAlpha => theme.background_alpha.to_string(),
     }
 }
 
@@ -1016,7 +1136,8 @@ fn max_width(field: Field) -> u16 {
     match field {
         Field::Label(..) => LABEL_MAX,
         Field::Title(_) | Field::NewCategory => OVERLAY_WIDTH,
-        Field::Color(..) => HEX_WIDTH,
+        Field::Color(..) | Field::ThemeColor(_) => HEX_WIDTH,
+        Field::ThemeAlpha => ALPHA_WIDTH,
         Field::ProfileName(_) | Field::NewProfile => LABEL_WIDTH,
         Field::ImportTheme => IMPORT_MAX,
     }
@@ -1025,14 +1146,22 @@ fn max_width(field: Field) -> u16 {
 /// "#RRGGBB".
 const HEX_WIDTH: u16 = 7;
 
+/// "255".
+const ALPHA_WIDTH: u16 = 3;
+
 /// Room for a long path or link; the row shows its end.
 const IMPORT_MAX: u16 = 1024;
 
 /// A character that would not fit where the text is shown is refused, and so
-/// is one a color cannot hold: a color takes hex digits after an optional '#'.
+/// is one a color cannot hold: a color takes hex digits after an optional '#',
+/// and an opacity only digits.
 fn accepts(field: Field, text: &str, ch: char) -> bool {
     let hex = ch.is_ascii_hexdigit() || (ch == '#' && text.is_empty());
-    let allowed = hex || !matches!(field, Field::Color(..));
+    let allowed = match field {
+        Field::Color(..) | Field::ThemeColor(_) => hex,
+        Field::ThemeAlpha => ch.is_ascii_digit(),
+        _ => true,
+    };
     allowed && width(&format!("{text}{ch}")) <= max_width(field)
 }
 
@@ -1050,8 +1179,8 @@ fn keep(field: Field, text: &str, settings: &mut Settings) -> bool {
         Field::NewProfile => {
             settings.add_profile(text);
         }
-        // Imported by the app, see `type_text`.
-        Field::ImportTheme => {}
+        // Handed to the app, see `type_text`.
+        Field::ImportTheme | Field::ThemeColor(_) | Field::ThemeAlpha => {}
     }
     true
 }
@@ -1095,6 +1224,12 @@ fn label(row: Row, settings: &Settings, texts: &Texts) -> String {
             return item_name(&layout.addable(block)[index], texts);
         }
         Row::Do(Command::UseProfile(_)) => "page.use_profile".to_string(),
+        Row::Open(Target::Personalization) => "setting.personalization".to_string(),
+        Row::Open(Target::ThemeColors) => "setting.edit_theme".to_string(),
+        Row::Do(Command::ExportTheme) => "setting.export_theme".to_string(),
+        Row::Do(Command::ResetTheme) => "setting.reset_theme".to_string(),
+        Row::Edit(Field::ThemeColor(index)) => format!("theme.field.{}", COLOR_NAMES[index]),
+        Row::Edit(Field::ThemeAlpha) => "theme.field.background_alpha".to_string(),
         Row::Do(_) => "page.delete".to_string(),
         Row::Edit(Field::ProfileName(_)) => "page.name".to_string(),
         Row::Setting(setting) => setting_key(setting).to_string(),
@@ -1316,6 +1451,12 @@ fn description_key(row: Row, layout: &Layout, snapshot: &Snapshot) -> &'static s
         Row::Do(Command::Add(..)) => "description.pick",
         Row::Do(Command::UseProfile(_)) => "description.use_profile",
         Row::Do(Command::DeleteProfile(_)) => "description.delete_profile",
+        Row::Open(Target::Personalization) => "description.personalization",
+        Row::Open(Target::ThemeColors) => "description.edit_theme",
+        Row::Do(Command::ExportTheme) => "description.export_theme",
+        Row::Do(Command::ResetTheme) => "description.reset_theme",
+        Row::Edit(Field::ThemeColor(_)) => "description.theme_color",
+        Row::Edit(Field::ThemeAlpha) => "description.theme_alpha",
         Row::Do(_) => "description.delete",
         Row::Open(Target::Block(block)) => match layout.blocks[block].component {
             Some(component) if component.kind == Kind::Frames => "description.frames",
@@ -1354,7 +1495,13 @@ fn setting_description_key(setting: Setting) -> &'static str {
     }
 }
 
-fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> String {
+fn value(
+    row: Row,
+    settings: &Settings,
+    snapshot: &Snapshot,
+    theme: &Theme,
+    texts: &Texts,
+) -> String {
     let layout = &settings.layout;
     match row {
         Row::Setting(setting) => setting_value(setting, settings, texts),
@@ -1388,7 +1535,11 @@ fn value(row: Row, settings: &Settings, snapshot: &Snapshot, texts: &Texts) -> S
         {
             texts.get("value.in_use").to_string()
         }
-        Row::Open(Target::Profile(_)) | Row::Do(_) => String::new(),
+        Row::Open(Target::Personalization) => setting_value(Setting::Theme, settings, texts),
+        Row::Edit(Field::ThemeColor(index)) => theme.color(index).hex(),
+        Row::Edit(Field::ThemeAlpha) => theme.background_alpha.to_string(),
+        Row::Do(Command::ExportTheme) => texts.get("value.export_theme").to_string(),
+        Row::Open(Target::Profile(_) | Target::ThemeColors) | Row::Do(_) => String::new(),
     }
 }
 
@@ -1616,9 +1767,9 @@ mod tests {
         press(&mut menu, &mut settings, &[Input::Up]);
         assert_eq!((menu.tab, menu.row), (0, 0));
         press(&mut menu, &mut settings, &[Input::Down; 15]);
-        assert_eq!((menu.tab, menu.row), (0, 13));
+        assert_eq!((menu.tab, menu.row), (0, 11));
         press(&mut menu, &mut settings, &[Input::Left]);
-        assert_eq!((menu.tab, menu.row), (0, 13));
+        assert_eq!((menu.tab, menu.row), (0, 11));
         press(&mut menu, &mut settings, &[Input::Right; 4]);
         assert_eq!((menu.tab, menu.row), (3, 0));
         assert_eq!(settings, Settings::default());
@@ -1716,35 +1867,151 @@ mod tests {
         assert_eq!(settings.anchor, Anchor::Monitor);
     }
 
+    /// General's last row, then Enter.
+    const OPEN_PERSONALIZATION: [Input; 12] = {
+        let mut keys = [Input::Down; 12];
+        keys[11] = Input::Enter;
+        keys
+    };
+
+    /// Personalization, then its Edit theme row.
+    fn open_colors(menu: &mut Menu, settings: &mut Settings) {
+        press(menu, settings, &OPEN_PERSONALIZATION);
+        press(menu, settings, &[Input::Down, Input::Enter]);
+    }
+
+    /// Clears the typed value of the selected row and types `text`.
+    fn retype(text: &str) -> Vec<Input> {
+        [
+            [Input::Enter].as_slice(),
+            &[Input::Backspace; 7],
+            &typed(text),
+        ]
+        .concat()
+    }
+
     #[test]
     fn the_theme_and_font_rows_offer_the_lists_the_menu_opened_with() {
-        let mut menu = Menu::new(vec!["Night".into()], vec!["Consolas".into()]);
+        let mut menu = Menu::new(
+            vec!["Night".into()],
+            vec!["Consolas".into()],
+            Theme::default(),
+        );
         let mut settings = Settings::default();
         press(&mut menu, &mut settings, &[Input::Down; 11]);
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 11).starts_with("  Theme"));
-        assert!(row(&screen, ROWS_TOP + 11).ends_with("built-in"));
-        assert!(row(&screen, ROWS_TOP + 12).ends_with("Terminus Bold"));
+        assert!(row(&screen, ROWS_TOP + 11).starts_with("  Personalization"));
+        press(&mut menu, &mut settings, &[Input::Enter]);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP).starts_with("  Theme"));
+        assert!(row(&screen, ROWS_TOP).ends_with("built-in"));
+        assert!(row(&screen, ROWS_TOP + 4).ends_with("Terminus Bold"));
         let choose = [Input::Enter, Input::Right, Input::Enter];
         press(&mut menu, &mut settings, &choose);
         assert_eq!(settings.theme.as_deref(), Some("Night"));
-        press(
-            &mut menu,
-            &mut settings,
-            &[Input::Down, Input::Enter, Input::Right],
-        );
+        press(&mut menu, &mut settings, &[Input::Down; 4]);
+        press(&mut menu, &mut settings, &[Input::Enter, Input::Right]);
         press(&mut menu, &mut settings, &choose[1..]);
         assert_eq!(settings.font, FontChoice::Installed("Consolas".into()));
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 12).ends_with("Consolas"));
+        assert!(row(&screen, ROWS_TOP + 4).ends_with("Consolas"));
+    }
+
+    #[test]
+    fn a_typed_theme_color_goes_to_the_app_to_save() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        open_colors(&mut menu, &mut settings);
+        let screen = screen_of(&menu, &settings, &readable());
+        assert!(row(&screen, ROWS_TOP).starts_with("  Background"));
+        let action = press(&mut menu, &mut settings, &retype("#102030"));
+        assert_eq!(action, Action::Stay);
+        let action = press(&mut menu, &mut settings, &[Input::Enter]);
+        let theme = Theme {
+            background: Rgb(0x10, 0x20, 0x30),
+            ..Theme::default()
+        };
+        assert_eq!(action, Action::SaveTheme(theme.clone()));
+        assert_eq!(menu.theme, theme);
+        assert_eq!(menu.editing, None);
+    }
+
+    #[test]
+    fn a_partial_color_or_an_opacity_over_255_keeps_typing() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        open_colors(&mut menu, &mut settings);
+        press(&mut menu, &mut settings, &retype("#12"));
+        assert_eq!(
+            press(&mut menu, &mut settings, &[Input::Enter]),
+            Action::Stay
+        );
+        assert_eq!(menu.editing.as_deref(), Some("#12"));
+        press(&mut menu, &mut settings, &[Input::Escape, Input::Down]);
+        press(&mut menu, &mut settings, &retype("300"));
+        assert_eq!(
+            press(&mut menu, &mut settings, &[Input::Enter]),
+            Action::Stay
+        );
+        assert_eq!(menu.editing.as_deref(), Some("300"));
+        let inputs = [
+            [Input::Backspace; 3].as_slice(),
+            &typed("100"),
+            &[Input::Enter],
+        ]
+        .concat();
+        let action = press(&mut menu, &mut settings, &inputs);
+        let theme = Theme {
+            background_alpha: 100,
+            ..Theme::default()
+        };
+        assert_eq!(action, Action::SaveTheme(theme));
+    }
+
+    #[test]
+    fn esc_from_the_colors_goes_back_to_personalization_on_their_row() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        open_colors(&mut menu, &mut settings);
+        press(&mut menu, &mut settings, &[Input::Down, Input::Escape]);
+        let page = menu.page.expect("Personalization stays open");
+        assert_eq!((page.target, page.row), (Target::Personalization, 1));
+        press(&mut menu, &mut settings, &[Input::Escape]);
+        assert_eq!(menu.page, None);
+    }
+
+    #[test]
+    fn reset_hands_the_default_theme_to_the_app() {
+        let theme = Theme {
+            cpu: Rgb(1, 2, 3),
+            ..Theme::default()
+        };
+        let mut menu = Menu::new(Vec::new(), Vec::new(), theme);
+        let mut settings = Settings::default();
+        open_colors(&mut menu, &mut settings);
+        press(&mut menu, &mut settings, &[Input::Down; 30]);
+        let action = press(&mut menu, &mut settings, &[Input::Enter]);
+        assert_eq!(action, Action::SaveTheme(Theme::default()));
+        assert_eq!(menu.theme, Theme::default());
+    }
+
+    #[test]
+    fn export_asks_the_app_to_copy_the_theme() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        press(&mut menu, &mut settings, &OPEN_PERSONALIZATION);
+        let action = press(
+            &mut menu,
+            &mut settings,
+            &[Input::Down, Input::Down, Input::Down, Input::Enter],
+        );
+        assert_eq!(action, Action::ExportTheme);
+        assert!(menu.page.is_some());
     }
 
     #[test]
     fn the_import_row_hands_the_typed_source_to_the_app_and_shows_its_answer() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
-        press(&mut menu, &mut settings, &[Input::Down; 13]);
+        press(&mut menu, &mut settings, &OPEN_PERSONALIZATION);
+        press(&mut menu, &mut settings, &[Input::Down; 2]);
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 13).starts_with("  Import theme"));
+        assert!(row(&screen, ROWS_TOP + 2).starts_with("  Import theme"));
         let mut keys = vec![Input::Enter];
         keys.extend(
             "https://example.com/a-very-long-path/to/the/theme-file-of-the-night.json"
@@ -1754,7 +2021,7 @@ mod tests {
         press(&mut menu, &mut settings, &keys);
         // A long link shows its end, where the typing is.
         let screen = screen_of(&menu, &settings, &readable());
-        assert!(row(&screen, ROWS_TOP + 13).ends_with("theme-file-of-the-night.json_"));
+        assert!(row(&screen, ROWS_TOP + 2).ends_with("theme-file-of-the-night.json_"));
         let action = press(&mut menu, &mut settings, &[Input::Enter]);
         let link = "https://example.com/a-very-long-path/to/the/theme-file-of-the-night.json";
         assert_eq!(action, Action::ImportTheme(link.to_string()));
@@ -2068,7 +2335,7 @@ mod tests {
         let screen = screen_of(&Menu::default(), &Settings::default(), &readable());
         assert!(row(&screen, 0).starts_with(" Settings"));
         assert!(row(&screen, 0).ends_with("[General]   Statistics    Profiles    Info"));
-        assert!(row(&screen, 1).ends_with("1/14"));
+        assert!(row(&screen, 1).ends_with("1/12"));
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
