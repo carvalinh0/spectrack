@@ -12,10 +12,10 @@
 #      release/next and opens or updates the PR "chore(release): vX". It gathers every
 #      commit pushed to main until it is merged, so the maintainer decides when to
 #      release.
-#   4. `package` builds the zip from release/next and keeps it as a workflow artifact,
+#   4. `package` builds the installer from release/next and keeps it as a workflow artifact,
 #      linked from the PR, to try before approving.
 #   5. Merging the PR (any merge method) brings the new version to main: `release` tags
-#      that commit and publishes the GitHub Release with the zip and its .sha256.
+#      that commit and publishes the GitHub Release with the installer and its .sha256.
 #
 # Commit subjects must follow Conventional Commits (feat:, fix:, docs:...); with squash
 # merges the PR title becomes the subject.
@@ -98,7 +98,7 @@ jobs:
         run: |
           # This release's section of CHANGELOG.md, written by the release PR.
           awk -v head="## v$VERSION (" 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
-          name="spectrack-v$VERSION-x86_64-pc-windows-msvc.zip"
+          name="spectrack-v$VERSION-x86_64-setup.exe"
           gh release create "v$VERSION" "$name" "$name.sha256" \
             --target "$GITHUB_SHA" \
             --title "Spectrack v$VERSION" \
@@ -145,9 +145,9 @@ jobs:
           git commit -m "chore(release): v$NEXT"
           git push --force origin "$BRANCH"
           {
-            echo "Merging this releases **v$NEXT**: the merge commit is tagged and the GitHub Release is published with the Windows zip."
+            echo "Merging this releases **v$NEXT**: the merge commit is tagged and the GitHub Release is published with the Windows installer."
             echo
-            echo "Try the zip first: artifact \`spectrack-v$NEXT\` of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Try the installer first: artifact \`spectrack-v$NEXT\` of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo
             cat notes.md
           } > body.md
@@ -175,5 +175,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: spectrack-v${{ needs.plan.outputs.next }}
-          path: spectrack-v*.zip*
+          path: spectrack-v*-setup.exe*
           if-no-files-found: error

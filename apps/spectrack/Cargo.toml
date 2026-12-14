@@ -13,3 +13,65 @@ spectrack-ui = { path = "../../crates/ui" }
 
 [lints]
 workspace = true
+
+# The Windows installer, built by .github/scripts/package.ps1 with cargo-packager.
+# The third-party files are not in the repository: the script downloads them into
+# target/third-party and checks their sha256 first.
+[package.metadata.packager]
+product-name = "Spectrack"
+identifier = "io.github.carvalinh0.spectrack"
+publisher = "carvalinh0"
+description = "A performance monitor drawn over games"
+homepage = "https://github.com/carvalinh0/spectrack"
+license-file = "../../LICENSE"
+icons = ["assets/spectrack.ico"]
+formats = ["nsis"]
+out-dir = "../../target/package"
+binaries-dir = "../../target/release"
+binaries = [{ path = "spectrack", main = true }]
+# Placed next to spectrack.exe, where the app looks for them.
+resources = [
+  "../../LICENSE",
+  "../../target/third-party/PresentMon.exe",
+  "../../target/third-party/AMDFamily17.bin",
+  "../../target/third-party/RyzenSMU.bin",
+  "../../target/third-party/LpcIO.bin",
+  "../../target/third-party/SmbusPIIX4.bin",
+  "../../target/third-party/IntelMSR.bin",
+  { src = "../../target/third-party/licenses/*", target = "licenses" },
+  { src = "../../crates/render/assets/terminus/OFL.TXT", target = "licenses/OFL-Terminus.txt" },
+  { src = "../../crates/render/assets/unifont/OFL-1.1.txt", target = "licenses/OFL-Unifont.txt" },
+  { src = "THIRD-PARTY.txt", target = "licenses/THIRD-PARTY.txt" },
+]
+
+[package.metadata.packager.nsis]
+# For all users, as administrator: the app needs administrator rights anyway
+# (ETW kernel events, PawnIO), and PawnIO installs a driver.
+installer-mode = "perMachine"
+installer-icon = "assets/spectrack.ico"
+languages = ["English", "PortugueseBR", "SimpChinese", "TradChinese"]
+# The uninstaller offers, unchecked, to remove the settings as well.
+appdata-paths = ["$APPDATA/$PRODUCTNAME"]
+# The official PawnIO setup, unmodified (it allows that), when PawnIO is not
+# installed yet. It runs before Spectrack's files are copied, as cargo-packager
+# 0.11 has no hook after them. It stays installed when Spectrack is removed:
+# other programs (LibreHardwareMonitor, FanControl) use the same driver.
+# Without it the CPU sensors read through PawnIO show "—": its setup shows any
+# error itself, and the installation goes on. The setup file comes from the
+# environment at build time: the generated script lives in a temporary folder.
+preinstall-section = """
+Section PawnIO
+  SetRegView 64
+  ReadRegStr $0 HKLM "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PawnIO" "DisplayName"
+  ${If} $0 == ""
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\\PawnIO_setup.exe" "$%SPECTRACK_THIRD_PARTY%\\PawnIO_setup.exe"
+    ${If} ${Silent}
+      ExecWait '"$PLUGINSDIR\\PawnIO_setup.exe" -install -silent' $1
+    ${Else}
+      ExecWait '"$PLUGINSDIR\\PawnIO_setup.exe" -install' $1
+    ${EndIf}
+    DetailPrint "PawnIO setup exit code: $1"
+  ${EndIf}
+SectionEnd
+"""
