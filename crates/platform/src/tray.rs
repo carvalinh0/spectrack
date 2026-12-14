@@ -2,17 +2,18 @@
 //! of its own in the taskbar. Left click opens the settings; right click
 //! offers Settings, Show or hide overlay and Exit.
 
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, ChangeWindowMessageFilterEx, CreateIcon, CreatePopupMenu, DestroyIcon,
-    DestroyMenu, GetCursorPos, GetSystemMetrics, HICON, MF_STRING, MSGFLT_ALLOW, PostMessageW,
-    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
+    GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_STRING,
+    MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 
 /// Our one icon in the notification area.
@@ -49,7 +50,7 @@ impl Tray {
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
         let tray = Self {
             window,
-            icon: create_icon(size),
+            icon: load_icon(size),
         };
         tray.show(callback);
         tray
@@ -128,73 +129,24 @@ pub fn taskbar_created() -> u32 {
     })
 }
 
-fn create_icon(size: u32) -> HICON {
-    let color: Vec<u8> = icon_pixels(size).into_iter().flatten().collect();
-    // All clear: with 32-bit color the alpha channel decides what shows.
-    let mask = vec![0u8; mask_bytes(size)];
-    // SAFETY: both buffers have the sizes `CreateIcon` reads for a
-    // `size` x `size` icon at 32 bits per pixel and 1 for the mask, and
-    // outlive the call, which copies them.
+/// The logo `apps/spectrack/spectrack.rc` embeds in the executable under
+/// this id, so the tray, the taskbar and Explorer show the same icon.
+const APP_ICON: usize = 1;
+
+/// The logo at `size` pixels, as Windows picks it from the sizes the icon
+/// file holds. A null icon (no resource, as in a test build) shows an empty
+/// slot rather than failing.
+fn load_icon(size: u32) -> HICON {
+    // SAFETY: plain calls; the id is a resource ordinal passed as a pointer,
+    // as `MAKEINTRESOURCEW` does, and the icon is freed in `drop`.
     unsafe {
-        CreateIcon(
-            null_mut(),
+        LoadImageW(
+            GetModuleHandleW(null()),
+            APP_ICON as *const u16,
+            IMAGE_ICON,
             size as i32,
             size as i32,
-            1,
-            32,
-            mask.as_ptr(),
-            color.as_ptr(),
+            LR_DEFAULTCOLOR,
         )
-    }
-}
-
-/// A monochrome bitmap's rows are padded to 16 bits.
-fn mask_bytes(size: u32) -> usize {
-    (size.div_ceil(16) * 2 * size) as usize
-}
-
-/// Three rising bars in the overlay's green, bottom-aligned, as BGRA rows
-/// from the top, on a clear background.
-fn icon_pixels(size: u32) -> Vec<[u8; 4]> {
-    const GREEN: [u8; 4] = [0x50, 0xD0, 0x50, 0xFF];
-    const CLEAR: [u8; 4] = [0, 0, 0, 0];
-    let bar = size / 4;
-    let gap = (size - 3 * bar) / 4;
-    (0..size)
-        .flat_map(|y| (0..size).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let left = x
-                .checked_sub(gap)
-                .map(|x| (x / (bar + gap), x % (bar + gap)));
-            let lit = left.is_some_and(|(index, offset)| {
-                let height = size * (index + 2) / 4;
-                index < 3 && offset < bar && y >= size - height
-            });
-            if lit { GREEN } else { CLEAR }
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_icon_is_three_rising_bars_on_a_clear_background() {
-        let size = 16;
-        let pixels = icon_pixels(size);
-        assert_eq!(pixels.len(), 256);
-        let at = |x: u32, y: u32| pixels[(y * size + x) as usize][3] != 0;
-        let columns: Vec<u32> = (0..size)
-            .map(|x| (0..size).filter(|&y| at(x, y)).count() as u32)
-            .collect();
-        // Clear, then a bar, a gap and two taller bars.
-        assert_eq!(
-            columns,
-            [0, 8, 8, 8, 8, 0, 12, 12, 12, 12, 0, 16, 16, 16, 16, 0]
-        );
-        assert!(!at(1, 0) && at(1, 15));
-        assert_eq!(mask_bytes(16), 32);
-        assert_eq!(mask_bytes(20), 80);
     }
 }

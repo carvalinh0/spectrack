@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="256" height="256" shape-rendering="crispEdges">
+  <title>Spectrack</title>
+  <!-- Pixel art on a 16x16 grid, scaled by whole numbers for each icon size.
+       Colors are the default theme's: background, track, graph and gpu green. -->
+  <path fill="#121A22" d="M1 0h14v1h1v14h-1v1H1v-1H0V1h1z"/>
+  <rect fill="#384050" x="1" y="13" width="14" height="1"/>
+  <g fill="#A8DFF5">
+    <rect x="1" y="8" width="2" height="5"/>
+    <rect x="4" y="9" width="2" height="4"/>
+    <rect x="10" y="8" width="2" height="5"/>
+    <rect x="13" y="9" width="2" height="4"/>
+  </g>
+  <rect fill="#9FEAB3" x="7" y="3" width="2" height="10"/>
+</svg>
