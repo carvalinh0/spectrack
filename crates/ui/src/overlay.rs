@@ -249,8 +249,14 @@ fn component_lines(
     let mut label = title(block, snapshot, texts);
     // Every program row has its own label, so the name heads them on its own.
     let own_line = component.kind == Kind::Program && !label.is_empty();
-    if own_line || width(&label) > LABEL_MAX {
+    if own_line {
         lines.push(Line::Title(std::mem::take(&mut label)));
+    } else if width(&label) > LABEL_MAX {
+        // A name too long for the label column heads the block, and the
+        // short name labels its rows, so their values stay in the columns
+        // of the other blocks (user ruling, 2026-12-14).
+        let short = short_title(component, snapshot, texts);
+        lines.push(Line::Title(std::mem::replace(&mut label, short)));
     }
     let mut row: Option<Row> = None;
     for (item, reading) in shown {
@@ -475,20 +481,24 @@ pub(crate) fn title(block: &Block, snapshot: &Snapshot, texts: &Texts) -> String
     let Some(component) = block.component else {
         return block.custom_title.clone();
     };
-    let several = snapshot
-        .components()
-        .iter()
-        .any(|other| other.kind == component.kind && *other != component);
-    let short = || match short_name(component, texts) {
-        name if several => format!("{name}{}", component.index + 1),
-        name => name.to_string(),
-    };
+    let short = || short_title(component, snapshot, texts);
     match &block.title {
         Title::Short => short(),
         Title::Name => snapshot.name(component).map_or_else(short, str::to_string),
         Title::Custom if block.custom_title.is_empty() => short(),
         Title::Custom => block.custom_title.clone(),
         Title::Hidden => String::new(),
+    }
+}
+
+fn short_title(component: Component, snapshot: &Snapshot, texts: &Texts) -> String {
+    let several = snapshot
+        .components()
+        .iter()
+        .any(|other| other.kind == component.kind && *other != component);
+    match short_name(component, texts) {
+        name if several => format!("{name}{}", component.index + 1),
+        name => name.to_string(),
     }
 }
 
@@ -1134,12 +1144,18 @@ mod tests {
         let cpu = &mut layout.blocks[1];
         cpu.title = Title::Name;
         cpu.items[1].color = Some(Rgb(1, 2, 3));
+        let gpu = &mut layout.blocks[2];
+        gpu.title = Title::Custom;
+        gpu.custom_title = "Main graphics card".into();
         let screen = screen_of(&sample(), &layout);
         assert_eq!(row(&screen, 6), "AMD Ryzen 7 9800X3D");
-        let values = format!("{}37%{}62 °C", " ".repeat(17), " ".repeat(5));
+        // The short name keeps the row's label, so its values line up with
+        // the other blocks' rows (user ruling, 2026-12-14).
+        let values = format!("CPU{}37%{}62 °C", " ".repeat(14), " ".repeat(5));
         assert_eq!(row(&screen, 7), values);
         assert_eq!(screen.buffer[(WIDTH - 1, 7)].fg, Color::Rgb(1, 2, 3));
-        assert!(row(&screen, 8).starts_with("GPU"));
+        assert_eq!(row(&screen, 8), "Main graphics card");
+        assert!(row(&screen, 9).starts_with("GPU     "));
     }
 
     #[test]
