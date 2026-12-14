@@ -171,6 +171,7 @@ impl App for Spectrack {
             }),
             overlay_zoom: zoom,
             overlay_position: settings.overlay_position,
+            anchor: settings.anchor,
             menu_zoom,
             menu: menu.map(|menu| self.image(&menu, &self.fonts, MENU_ALPHA, Opacity::FULL)),
         }
@@ -266,6 +267,11 @@ impl Spectrack {
             &self.kernel,
             self.settings.lows,
         );
+        // Again at every reading: a profile just put in use may predate a
+        // component, which then gets its block there.
+        self.settings
+            .layout
+            .add_detected(&self.snapshot.components());
         // Bridged sensors are chosen in the layout, so they are read here.
         let bridged = &self.system.report().bridge;
         self.settings.layout.add_bridged(bridged);

@@ -249,14 +249,17 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Gives each detected component without a block one with the default
+    /// Gives each component not detected before a block with the default
     /// items of its kind, after the last block of that kind, so several of
-    /// the same kind are shown apart (task.md, "Nomes").
+    /// the same kind are shown apart (task.md, "Nomes"). One seen before
+    /// gets none: its block was deleted on purpose, and this runs at every
+    /// reading and after a change of profile.
     pub fn add_detected(&mut self, components: &[Component]) {
         for &component in components {
-            if !self.detected.contains(&component) {
-                self.detected.push(component);
+            if self.detected.contains(&component) {
+                continue;
             }
+            self.detected.push(component);
             if self.blocks.iter().any(|b| b.component == Some(component)) {
                 continue;
             }
@@ -276,6 +279,39 @@ impl Layout {
                 .map_or(self.blocks.len(), |last| last + 1);
             self.blocks.insert(at, block);
         }
+    }
+
+    /// The "Compact" profile: FPS, 1% low and the use and temperature of the
+    /// CPU and GPU, in text, on as few rows as the overlay can take.
+    pub fn compact() -> Self {
+        const KEPT: [Metric; 5] = [
+            Metric::Fps,
+            Metric::FrameGeneration,
+            Metric::Low1,
+            Metric::Usage,
+            Metric::Temperature,
+        ];
+        let mut layout = Self::default();
+        for block in &mut layout.blocks {
+            let processor = block
+                .component
+                .is_some_and(|c| matches!(c.kind, Kind::Frames | Kind::Cpu | Kind::Gpu));
+            for item in &mut block.items {
+                item.shown &= processor && KEPT.contains(&item.metric);
+                item.graph = Graph::None;
+                item.size = Size::Normal;
+            }
+        }
+        layout
+    }
+
+    /// The "Complete" profile: every metric on, `—` and all; those this
+    /// machine cannot read are left out by the overlay.
+    pub fn complete() -> Self {
+        let mut layout = Self::default();
+        let items = layout.blocks.iter_mut().flat_map(|b| &mut b.items);
+        items.for_each(|item| item.shown = true);
+        layout
     }
 
     /// Keeps each sensor of HWiNFO or AIDA64 not seen before, so the index
@@ -571,12 +607,48 @@ mod tests {
         let mut layout = Layout::default();
         layout
             .blocks
-            .retain(|b| b.component != Some(Component::first(Kind::Cpu)));
+            .retain(|b| b.component.unwrap().kind != Kind::Cpu);
+        let second = Component {
+            kind: Kind::Cpu,
+            index: 1,
+        };
+        layout.add_detected(&[Component::first(Kind::Cpu), second]);
+        assert_eq!(layout.blocks.last().unwrap().component, Some(second));
+    }
+
+    #[test]
+    fn a_deleted_block_does_not_come_back() {
+        let mut layout = Layout::default();
+        layout.blocks.remove(1);
+        let before = layout.clone();
         layout.add_detected(&[Component::first(Kind::Cpu)]);
-        assert_eq!(
-            layout.blocks.last().unwrap().component,
-            Some(Component::first(Kind::Cpu))
+        assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn compact_shows_less_than_the_reference_and_complete_everything() {
+        let shown = |layout: &Layout| -> Vec<(Component, Metric)> {
+            let items = layout.blocks.iter().flat_map(|b| &b.items);
+            items
+                .filter(|i| i.shown)
+                .map(|i| (i.component, i.metric))
+                .collect()
+        };
+        let (compact, detailed) = (shown(&Layout::compact()), shown(&Layout::default()));
+        assert!(compact.len() < detailed.len());
+        assert!(compact.iter().all(|item| detailed.contains(item)));
+        let complete = Layout::complete();
+        assert!(
+            complete
+                .blocks
+                .iter()
+                .flat_map(|b| &b.items)
+                .all(|i| i.shown)
         );
+        assert_eq!(complete.blocks.len(), Layout::default().blocks.len());
+        // Every preset knows the same components, so none brings back a
+        // block another deleted.
+        assert_eq!(Layout::compact().detected, Layout::default().detected);
     }
 
     #[test]

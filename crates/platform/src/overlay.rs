@@ -3,15 +3,17 @@
 //! focus, so the game keeps both. The menu key opens the menu, which takes
 //! the focus and gives it back when it closes (user ruling, 2026-12-13).
 //! With the menu open the overlay can be dragged anywhere; where it is
-//! dropped is kept as its distance from the nearest corner of its monitor.
+//! dropped is kept as its distance from the nearest corner of the window in
+//! focus, which it then follows, or of its monitor (`Anchor`).
 
 use crate::layered_window;
-use spectrack_core::settings::Placement;
+use spectrack_core::settings::{Anchor, Placement};
 use std::io;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ScreenToClient,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -21,9 +23,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
-    HTCAPTION, HWND_TOPMOST, KillTimer, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
+    DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetMessageW,
+    GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer, MSG, PostMessageW, PostQuitMessage, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
     WM_APP, WM_CHAR, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -38,6 +40,14 @@ const HIDE_HOTKEY_ID: i32 = 2;
 
 const TICK_TIMER_ID: usize = 1;
 const GRAPH_TIMER_ID: usize = 2;
+const FOLLOW_TIMER_ID: usize = 3;
+
+/// How often the overlay looks for the window in focus, to follow it: about
+/// once a frame at 60 Hz and near the 15.6 ms of Windows' default timer
+/// resolution, so a dragged window does not leave it behind for long. Each
+/// look is three plain queries, and the overlay moves only when the window
+/// did.
+const FOLLOW_MS: u32 = 16;
 
 /// Posted by the overlay when a drag ends, for the loop that owns the menu.
 const OVERLAY_DROPPED: u32 = WM_APP;
@@ -63,6 +73,7 @@ pub struct Frame {
     /// the screen's own scale: the 200% overlay scale.
     pub overlay_zoom: u32,
     pub overlay_position: Placement,
+    pub anchor: Anchor,
     /// As `overlay_zoom`, for the menu.
     pub menu_zoom: u32,
     pub menu: Option<Image>,
@@ -156,6 +167,10 @@ pub fn run(app: &mut dyn App, menu_key: Hotkey, hide_key: Hotkey) -> io::Result<
         graph_ms: None,
         menu_zoom: 1,
         menu_size: (0, 0),
+        followed: null_mut(),
+        following: false,
+        anchor: Anchor::Monitor,
+        placement: Placement::default(),
     };
     let result = windows.run(app);
     // SAFETY: plain calls for the hotkeys registered above; one that was not
@@ -199,6 +214,13 @@ struct Windows {
     tick_ms: u32,
     /// The interval the graph timer runs at; `None` while it is stopped.
     graph_ms: Option<u32>,
+    /// The last window in focus, not ours, that the overlay fits in.
+    followed: HWND,
+    /// Whether the follow timer runs.
+    following: bool,
+    /// Where the overlay goes, from the last frame.
+    anchor: Anchor,
+    placement: Placement,
 }
 
 impl Windows {
@@ -212,7 +234,10 @@ impl Windows {
         while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
             let event = if message.message == OVERLAY_DROPPED {
                 self.focus_menu();
-                dropped(self.overlay).map(Event::OverlayMoved)
+                self.dropped().map(Event::OverlayMoved)
+            } else if message.message == WM_TIMER && message.wParam == FOLLOW_TIMER_ID {
+                self.follow();
+                continue;
             } else {
                 self.event(&message)
             };
@@ -322,10 +347,12 @@ impl Windows {
     }
 
     fn show(&mut self, frame: Frame) -> io::Result<()> {
+        (self.anchor, self.placement) = (frame.anchor, frame.overlay_position);
+        self.arm_follow(frame.overlay.is_some() && frame.anchor == Anchor::Window);
         match &frame.overlay {
             Some(image) => {
                 draw(self.overlay, image, self.scale * frame.overlay_zoom.max(1))?;
-                place(self.overlay, frame.overlay_position);
+                self.follow();
                 // SAFETY: live window of this thread.
                 unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };
             }
@@ -353,6 +380,63 @@ impl Windows {
             None => {}
         }
         Ok(())
+    }
+
+    fn arm_follow(&mut self, on: bool) {
+        if on == self.following {
+            return;
+        }
+        self.following = on;
+        // SAFETY: live window of this thread; as for the tick timer.
+        unsafe {
+            if on {
+                SetTimer(self.overlay, FOLLOW_TIMER_ID, FOLLOW_MS, None);
+            } else {
+                KillTimer(self.overlay, FOLLOW_TIMER_ID);
+            }
+        }
+    }
+
+    /// Takes the window in focus as the one to follow when it is not ours
+    /// and the overlay fits in it, then puts the overlay at its placement,
+    /// moving it only if that changed.
+    fn follow(&mut self) {
+        // SAFETY: plain query.
+        let focused = unsafe { GetForegroundWindow() };
+        let ours = focused == self.overlay || focused == self.menu;
+        let fits = client_on_screen(focused)
+            .zip(window_rect(self.overlay))
+            .is_some_and(|(area, overlay)| can_follow(area, overlay));
+        if !ours && fits {
+            self.followed = focused;
+        }
+        let (Some(rect), Some(area)) = (window_rect(self.overlay), self.area()) else {
+            return;
+        };
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        let (x, y) = position(self.placement, size, area);
+        if (x, y) != (rect.left, rect.top) {
+            move_to(self.overlay, x, y);
+        }
+    }
+
+    /// What the placement is measured from: the followed window's client
+    /// area, or the overlay's monitor while there is none or it is
+    /// minimized or closed.
+    fn area(&self) -> Option<RECT> {
+        let followed = match self.anchor {
+            Anchor::Window => client_on_screen(self.followed),
+            Anchor::Monitor => None,
+        };
+        let overlay = window_rect(self.overlay)?;
+        followed
+            .filter(|area| can_follow(*area, overlay))
+            .or_else(|| monitor_rect(self.overlay))
+    }
+
+    /// Where the user dropped the overlay, if Windows can tell.
+    fn dropped(&self) -> Option<Placement> {
+        Some(placement(window_rect(self.overlay)?, self.area()?))
     }
 
     fn open_menu(&mut self) {
@@ -508,18 +592,35 @@ fn position(placement: Placement, size: (i32, i32), monitor: RECT) -> (i32, i32)
     )
 }
 
-fn place(window: HWND, placement: Placement) {
-    let (Some(rect), Some(monitor)) = (window_rect(window), monitor_rect(window)) else {
-        return;
-    };
-    let size = (rect.right - rect.left, rect.bottom - rect.top);
-    let (x, y) = position(placement, size, monitor);
-    move_to(window, x, y);
+/// A window too small to hold the overlay, such as the taskbar or a pop-up
+/// that takes the focus for a moment, is not followed: the overlay would be
+/// squeezed into it.
+fn can_follow(area: RECT, overlay: RECT) -> bool {
+    area.right - area.left >= overlay.right - overlay.left
+        && area.bottom - area.top >= overlay.bottom - overlay.top
 }
 
-/// Where the user dropped `window`, if Windows can tell.
-fn dropped(window: HWND) -> Option<Placement> {
-    Some(placement(window_rect(window)?, monitor_rect(window)?))
+/// The client area of `window` in screen pixels: a game's frame, without
+/// the title bar and the invisible resize borders of the window rectangle.
+fn client_on_screen(window: HWND) -> Option<RECT> {
+    let mut area = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: `area` and `origin` are locals written by the calls; a null
+    // or closed window makes them fail.
+    let found = unsafe {
+        GetClientRect(window, &mut area) != 0 && ClientToScreen(window, &mut origin) != 0
+    };
+    found.then(|| RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + area.right,
+        bottom: origin.y + area.bottom,
+    })
 }
 
 fn center_on_monitor_of(window: HWND, anchor: HWND) {
@@ -661,6 +762,16 @@ mod tests {
             placement(dragged_past_the_edge, monitor),
             at(false, false, 0, 0)
         );
+    }
+
+    #[test]
+    fn only_a_window_the_overlay_fits_in_is_followed() {
+        let overlay = rect(0, 0, 330, 264);
+        assert!(can_follow(rect(100, 100, 1380, 820), overlay));
+        let taskbar = rect(0, 1392, 2560, 1440);
+        assert!(!can_follow(taskbar, overlay));
+        let minimized = rect(-32000, -32000, -32000, -32000);
+        assert!(!can_follow(minimized, overlay));
     }
 
     fn at(right: bool, bottom: bool, x: i32, y: i32) -> Placement {
