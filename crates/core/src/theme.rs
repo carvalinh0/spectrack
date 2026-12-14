@@ -85,6 +85,97 @@ impl Default for Theme {
     }
 }
 
+/// The theme format this build writes and fully reads. A theme of a later
+/// version is still read, as far as its fields are known here.
+pub const THEME_VERSION: u64 = 1;
+
+/// Reaches one color of a theme.
+type ColorField = fn(&mut Theme) -> &mut Rgb;
+
+/// The colors a theme file may set, by their name in the file.
+const COLORS: [(&str, ColorField); 16] = [
+    ("background", |t| &mut t.background),
+    ("text", |t| &mut t.text),
+    ("strong", |t| &mut t.strong),
+    ("value", |t| &mut t.value),
+    ("frame_generation", |t| &mut t.frame_generation),
+    ("graph", |t| &mut t.graph),
+    ("track", |t| &mut t.track),
+    ("cpu", |t| &mut t.cpu),
+    ("gpu", |t| &mut t.gpu),
+    ("ram", |t| &mut t.ram),
+    ("vram_game", |t| &mut t.vram_game),
+    ("vram_other", |t| &mut t.vram_other),
+    ("menu_header", |t| &mut t.menu_header),
+    ("selection", |t| &mut t.selection),
+    ("separator", |t| &mut t.separator),
+    ("note", |t| &mut t.note),
+];
+
+/// A theme as read from its JSON file: a flat object with `version`, an
+/// optional `name`, `background_alpha` (0 to 255) and colors as `#RRGGBB`.
+/// What it leaves out stays as in the default theme.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeFile {
+    pub name: Option<String>,
+    pub version: u64,
+    pub theme: Theme,
+    /// Fields unknown to this version or with a value it cannot use, in
+    /// alphabetical order, for the message that names them.
+    pub ignored: Vec<String>,
+}
+
+impl ThemeFile {
+    /// Fails only when the text is not a JSON object with a `version` of 1
+    /// or more; a field it cannot use is ignored and named instead, so a
+    /// theme from a later version still applies what it can.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let serde_json::Value::Object(fields) =
+            serde_json::from_str(text).map_err(|error| error.to_string())?
+        else {
+            return Err("a theme is a JSON object".to_string());
+        };
+        let version = fields
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|&version| version >= 1)
+            .ok_or("a theme needs a version of 1 or more")?;
+        let mut file = Self {
+            name: None,
+            version,
+            theme: Theme::default(),
+            ignored: Vec::new(),
+        };
+        for (field, value) in fields.iter().filter(|(field, _)| *field != "version") {
+            if !file.apply(field, value) {
+                file.ignored.push(field.clone());
+            }
+        }
+        Ok(file)
+    }
+
+    /// Whether `field` is known and `value` fits it.
+    fn apply(&mut self, field: &str, value: &serde_json::Value) -> bool {
+        match field {
+            "name" => value
+                .as_str()
+                .map(|name| self.name = Some(name.to_string()))
+                .is_some(),
+            "background_alpha" => value
+                .as_u64()
+                .and_then(|alpha| u8::try_from(alpha).ok())
+                .map(|alpha| self.theme.background_alpha = alpha)
+                .is_some(),
+            _ => COLORS
+                .iter()
+                .find(|(name, _)| *name == field)
+                .zip(value.as_str().and_then(Rgb::from_hex))
+                .map(|((_, color), rgb)| *color(&mut self.theme) = rgb)
+                .is_some(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +185,58 @@ mod tests {
         assert_eq!(Rgb::from_hex("#7dbcFF"), Some(Rgb(0x7D, 0xBC, 0xFF)));
         assert_eq!(Rgb::from_hex(" 0a0B0c "), Some(Rgb(0x0A, 0x0B, 0x0C)));
         assert_eq!(Rgb(0x0A, 0xBC, 0xFF).hex(), "#0ABCFF");
+    }
+
+    #[test]
+    fn a_theme_sets_the_colors_it_names_and_keeps_the_rest() {
+        let file = ThemeFile::parse(
+            r##"{"version": 1, "name": "Night", "text": "#010203", "background_alpha": 128}"##,
+        )
+        .unwrap();
+        assert_eq!(file.name.as_deref(), Some("Night"));
+        assert_eq!(file.version, 1);
+        assert_eq!(file.theme.text, Rgb(1, 2, 3));
+        assert_eq!(file.theme.background_alpha, 128);
+        assert_eq!(file.theme.cpu, Theme::default().cpu);
+        assert!(file.ignored.is_empty());
+    }
+
+    #[test]
+    fn each_color_name_sets_its_own_field() {
+        let mut theme = Theme::default();
+        for (index, (_, color)) in COLORS.iter().enumerate() {
+            *color(&mut theme) = Rgb(index as u8, 0, 0);
+        }
+        for (index, (_, color)) in COLORS.iter().enumerate() {
+            assert_eq!(*color(&mut theme), Rgb(index as u8, 0, 0));
+        }
+        let names: std::collections::HashSet<_> = COLORS.iter().map(|(name, _)| name).collect();
+        assert_eq!(names.len(), COLORS.len());
+    }
+
+    #[test]
+    fn fields_it_cannot_use_are_ignored_and_named() {
+        let file = ThemeFile::parse(
+            r##"{"version": 2, "name": 7, "text": "red", "background_alpha": 300,
+                "border": "#FFFFFF", "cpu": "#102030"}"##,
+        )
+        .unwrap();
+        assert_eq!(file.version, 2);
+        assert_eq!(file.name, None);
+        assert_eq!(file.theme.text, Theme::default().text);
+        assert_eq!(
+            file.theme.background_alpha,
+            Theme::default().background_alpha
+        );
+        assert_eq!(file.theme.cpu, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(file.ignored, ["background_alpha", "border", "name", "text"]);
+    }
+
+    #[test]
+    fn text_that_is_not_a_versioned_json_object_is_not_a_theme() {
+        for text in ["", "[1]", r##"{"text": "#010203"}"##, r#"{"version": 0}"#] {
+            assert!(ThemeFile::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]
