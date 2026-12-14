@@ -14,6 +14,7 @@
 use spectrack_core::board;
 use spectrack_core::capture::{Capture, ProcessSummary};
 use spectrack_core::cpu::{self, CpuInput};
+use spectrack_core::dimm;
 use spectrack_core::disk;
 use spectrack_core::frames::Lows;
 use spectrack_core::gpu::{self, GpuInput};
@@ -387,17 +388,19 @@ fn snapshot(
 }
 
 /// The game's page faults, each disk, the network, the kernel's
-/// routines and the motherboard; `game` is the program in focus.
+/// routines, the motherboard and the memory modules; `game` is the program
+/// in focus.
 fn system_readings(
     report: &SystemReport,
     trace: kernel::Input,
     game: Option<u32>,
 ) -> (Vec<Reading>, Vec<(Component, String)>) {
-    let mut readings = vec![kernel::fault_reading(
-        Component::first(Kind::Memory),
-        trace,
-        game,
-    )];
+    let ram = Component::first(Kind::Memory);
+    let dimms = report.dimms.as_deref().map_err(|support| *support);
+    let mut readings = vec![
+        kernel::fault_reading(ram, trace, game),
+        dimm::reading(ram, dimms),
+    ];
     let mut names = Vec::new();
     for (index, sample) in report.disks.iter().enumerate() {
         let component = Component {

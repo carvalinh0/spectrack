@@ -65,10 +65,11 @@ pub(crate) const CPU_EXTRAS: [Metric; 3] =
     [Metric::CoreClock, Metric::Power, Metric::CcdTemperature];
 
 /// The same for system memory.
-pub(crate) const MEMORY_EXTRAS: [Metric; 3] = [
+pub(crate) const MEMORY_EXTRAS: [Metric; 4] = [
     Metric::CommitCharge,
     Metric::GameMemory,
     Metric::GameHardFaults,
+    Metric::DimmTemperatures,
 ];
 
 /// Disk, network and kernel metrics, all newer than `infos.png`.

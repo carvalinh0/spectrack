@@ -31,6 +31,8 @@ const FUNCTION_NAME_BYTES: usize = 32;
 pub const AMD_MODULE: &str = "AMDFamily17.bin";
 /// The Super I/O chips' configuration ports and controllers.
 pub const LPC_MODULE: &str = "LpcIO.bin";
+/// The SMBus of AMD chipsets (FCH), where memory modules answer.
+pub const SMBUS_MODULE: &str = "SmbusPIIX4.bin";
 
 pub struct PawnIo {
     device: HANDLE,
@@ -129,6 +131,8 @@ pub struct SharedLock(HANDLE);
 pub const PCI_LOCK: &str = r"Global\Access_PCI";
 /// The Super I/O configuration ports and environment controllers.
 pub const ISA_LOCK: &str = r"Global\Access_ISABUS.HTP.Method";
+/// The SMBus host controller.
+pub const SMBUS_LOCK: &str = r"Global\Access_SMBUS.HTP.Method";
 /// How long to wait for another program's reads, as LibreHardwareMonitor
 /// does; past it this update skips the reads behind the lock.
 const LOCK_WAIT_MS: u32 = 10;
