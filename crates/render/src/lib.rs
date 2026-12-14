@@ -29,6 +29,17 @@ const REFERENCE_HEIGHT: u32 = 22;
 /// 2026-12-14: whole font sizes stay sharp where stretching would not):
 /// about 100%, 125% and 150%. 200% is the 22 px size drawn twice as big.
 pub const TERMINUS_HEIGHTS: [u32; 3] = [22, 28, 32];
+
+/// The font height and the whole-pixel zoom that draw the overlay at
+/// `percent` of its size; a percent without its own size draws at 100%.
+pub fn overlay_size(percent: u16) -> (u32, u32) {
+    match percent {
+        125 => (28, 1),
+        150 => (32, 1),
+        200 => (REFERENCE_HEIGHT, 2),
+        _ => (REFERENCE_HEIGHT, 1),
+    }
+}
 /// A usage fill at 40%: what is behind the overlay shows through, and the
 /// row's text stays readable over it.
 const FILL_ALPHA: u8 = 102;
@@ -582,6 +593,15 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_overlay_scale_has_a_font_size_and_a_whole_zoom() {
+        let sizes: Vec<(u32, u32)> = [100, 125, 150, 200, 175]
+            .into_iter()
+            .map(overlay_size)
+            .collect();
+        assert_eq!(sizes, [(22, 1), (28, 1), (32, 1), (22, 2), (22, 1)]);
+    }
 
     const BG: Rgba = [1, 2, 3, 200];
     const RED: Color = Color::Rgb(255, 0, 0);

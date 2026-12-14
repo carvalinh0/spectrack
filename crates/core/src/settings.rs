@@ -43,6 +43,11 @@ pub const WINDOW_OPACITIES: [Option<u8>; 12] = [
 /// stops at 20%: fainter text cannot be read over a game.
 pub const CONTENT_OPACITIES: [u8; 9] = [100, 90, 80, 70, 60, 50, 40, 30, 20];
 
+/// Size of the overlay, in percent of the 22 px Terminus. Each step is a
+/// Terminus size embedded in `render` (22, 28, 32 px; 200% draws 22 px twice
+/// as large), so strokes stay whole pixels instead of a blurred stretch.
+pub const OVERLAY_SCALES: [u16; 4] = [100, 125, 150, 200];
+
 /// Percentile first: it is the usual definition, and one hitch moves it less.
 pub const LOWS: [Lows; 2] = [Lows::Percentile, Lows::AverageOfWorst];
 
@@ -54,6 +59,7 @@ pub enum Setting {
     WindowOpacity,
     TextOpacity,
     GraphOpacity,
+    OverlayScale,
     Lows,
     Shown { block: usize, item: usize },
     Graph { block: usize, item: usize },
@@ -71,6 +77,8 @@ pub struct Settings {
     pub text_opacity: u8,
     /// Lines, bars, fills and graphs.
     pub graph_opacity: u8,
+    /// One of `OVERLAY_SCALES`.
+    pub overlay_scale: u16,
     pub lows: Lows,
     pub layout: Layout,
 }
@@ -83,6 +91,7 @@ impl Default for Settings {
             window_opacity: WINDOW_OPACITIES[0],
             text_opacity: CONTENT_OPACITIES[0],
             graph_opacity: CONTENT_OPACITIES[0],
+            overlay_scale: OVERLAY_SCALES[0],
             lows: LOWS[0],
             layout: Layout::default(),
         }
@@ -122,6 +131,9 @@ impl Settings {
             }
             Setting::GraphOpacity => {
                 self.graph_opacity = step(&CONTENT_OPACITIES, self.graph_opacity, forward);
+            }
+            Setting::OverlayScale => {
+                self.overlay_scale = step(&OVERLAY_SCALES, self.overlay_scale, forward);
             }
             Setting::Lows => self.lows = step(&LOWS, self.lows, forward),
             Setting::Shown { block, item } => self.item(block, item).shown ^= true,
@@ -281,6 +293,21 @@ mod tests {
         assert_eq!(settings.window_alpha(&theme), 0);
         settings.step(Setting::WindowOpacity, true);
         assert_eq!(settings.window_opacity, None);
+    }
+
+    #[test]
+    fn overlay_scale_starts_at_100_and_cycles_through_the_terminus_sizes() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.overlay_scale, 100);
+        let scales: Vec<u16> = (0..4)
+            .map(|_| {
+                settings.step(Setting::OverlayScale, true);
+                settings.overlay_scale
+            })
+            .collect();
+        assert_eq!(scales, [125, 150, 200, 100]);
+        settings.step(Setting::OverlayScale, false);
+        assert_eq!(settings.overlay_scale, 200);
     }
 
     #[test]

@@ -91,6 +91,8 @@
   "setting.graph_opacity": "Opacidade dos gráficos",
   "setting.text_opacity.description": "Opacidade dos textos do overlay.",
   "setting.graph_opacity.description": "Opacidade das linhas, barras e gráficos do overlay.",
+  "setting.overlay_scale": "Escala do overlay",
+  "setting.overlay_scale.description": "Tamanho do texto, das linhas e dos gráficos do overlay.",
   "setting.lows": "Cálculo dos lows",
   "setting.lows.description": "1% e 0,1% low: o quadro do percentil ou a média dos mais lentos.",
   "item.frames.fps": "FPS",
