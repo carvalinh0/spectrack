@@ -5,7 +5,9 @@
 //! NVIDIA GPUs come from NVML and Windows' GPU counters, read on their own
 //! thread. The CPU and memory come from Windows' counters and, for Zen CPUs,
 //! PawnIO's AMDFamily17 module, read on another thread with the disks'
-//! temperatures from Windows' storage queries. F10 opens the
+//! temperatures from Windows' storage queries and the game's TCP statistics.
+//! A kernel trace of our own gives the game's disk, network and page-fault
+//! activity and the longest DPC and interrupt. F10 opens the
 //! settings menu. Until the tray icon (step 5), closing the console ends the
 //! program.
 
@@ -15,13 +17,16 @@ use spectrack_core::disk;
 use spectrack_core::frames::Lows;
 use spectrack_core::gpu::{self, GpuInput};
 use spectrack_core::i18n::{Language, Texts};
+use spectrack_core::kernel;
 use spectrack_core::memory;
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
+use spectrack_core::tcp;
 use spectrack_core::theme::Theme;
 use spectrack_platform::{
-    App, Event, Frame, FramesStatus, GpuReader, Image, Key, PresentMon, SystemReader,
+    App, Event, Frame, FramesStatus, GpuReader, Image, KernelReader, Key, PresentMon, SystemReader,
+    SystemReport,
 };
 use spectrack_render::{Fonts, Opacity};
 use spectrack_ui::{Action, Input, Menu, Screen};
@@ -51,8 +56,9 @@ fn main() -> std::io::Result<()> {
     frames.update();
     let gpus = GpuReader::start();
     let system = SystemReader::start();
+    let kernel = KernelReader::start();
     let mut settings = Settings::default();
-    let snapshot = snapshot(&frames, &gpus, &system, settings.lows);
+    let snapshot = snapshot(&frames, &gpus, &system, &kernel, settings.lows);
     settings.layout.add_detected(&snapshot.components());
     let mut app = Spectrack {
         settings,
@@ -62,6 +68,7 @@ fn main() -> std::io::Result<()> {
         frames,
         gpus,
         system,
+        kernel,
         snapshot,
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
     };
@@ -77,6 +84,7 @@ struct Spectrack {
     frames: Frames,
     gpus: GpuReader,
     system: SystemReader,
+    kernel: KernelReader,
     /// Rebuilt each frame from `frames`, so the lows follow the setting.
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
@@ -85,7 +93,13 @@ struct Spectrack {
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
-        self.snapshot = snapshot(&self.frames, &self.gpus, &self.system, self.settings.lows);
+        self.snapshot = snapshot(
+            &self.frames,
+            &self.gpus,
+            &self.system,
+            &self.kernel,
+            self.settings.lows,
+        );
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -121,7 +135,8 @@ impl App for Spectrack {
             Event::Tick => {
                 self.frames.update();
                 self.gpus.update();
-                self.system.update();
+                self.system.update(self.frames.process_id);
+                self.kernel.update();
                 return true;
             }
             Event::MenuKey => {
@@ -309,8 +324,15 @@ fn frame_readings(
     ]
 }
 
-/// Frames of the program in focus, the CPU, the GPUs, memory and disks.
-fn snapshot(frames: &Frames, gpus: &GpuReader, system: &SystemReader, lows: Lows) -> Snapshot {
+/// Frames of the program in focus, the CPU, the GPUs, memory, disks, the
+/// network and the kernel.
+fn snapshot(
+    frames: &Frames,
+    gpus: &GpuReader,
+    system: &SystemReader,
+    kernel: &KernelReader,
+    lows: Lows,
+) -> Snapshot {
     let summary = frames.summary(lows);
     let reading = |kind: Kind, metric: Metric, value: Option<Value>| Reading {
         component: Component::first(kind),
@@ -356,16 +378,44 @@ fn snapshot(frames: &Frames, gpus: &GpuReader, system: &SystemReader, lows: Lows
         cpu::display_name(&report.cpu.brand),
     )];
     names.extend(gpu_names);
+    let (system_readings, disk_names) = system_readings(report, kernel.input(), frames.process_id);
+    readings.extend(system_readings);
+    names.extend(disk_names);
+    names.extend(program.map(|name| (Component::first(Kind::Program), name.to_string())));
+    Snapshot { names, readings }
+}
+
+/// The game's page faults, each disk, the network and the kernel's
+/// routines; `game` is the program in focus.
+fn system_readings(
+    report: &SystemReport,
+    trace: kernel::Input,
+    game: Option<u32>,
+) -> (Vec<Reading>, Vec<(Component, String)>) {
+    let mut readings = vec![kernel::fault_reading(
+        Component::first(Kind::Memory),
+        trace,
+        game,
+    )];
+    let mut names = Vec::new();
     for (index, sample) in report.disks.iter().enumerate() {
         let component = Component {
             kind: Kind::Disk,
             index: index as u8,
         };
         readings.extend(disk::readings(component, sample));
+        readings.extend(kernel::disk_readings(component, trace, sample.number, game));
         names.push((component, sample.name.clone()));
     }
-    names.extend(program.map(|name| (Component::first(Kind::Program), name.to_string())));
-    Snapshot { names, readings }
+    let network = Component::first(Kind::Network);
+    readings.extend(kernel::network_readings(network, trace, game));
+    let tcp_now = report.tcp.as_deref().map_err(|support| *support);
+    readings.extend(tcp::readings(network, tcp_now, &report.tcp_before));
+    readings.extend(kernel::latency_readings(
+        Component::first(Kind::Kernel),
+        trace,
+    ));
+    (readings, names)
 }
 
 /// Every metric of each GPU NVML found, in NVML's order; `game` is the

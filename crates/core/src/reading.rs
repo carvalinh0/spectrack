@@ -11,6 +11,10 @@ pub enum Kind {
     Memory,
     /// A storage drive, one per disk Windows numbers.
     Disk,
+    /// The game's network traffic and its TCP connection.
+    Network,
+    /// What the kernel's trace tells about drivers.
+    Kernel,
     /// The program in focus; its detected name is the block's name.
     Program,
     /// Spectrack itself.
@@ -116,6 +120,30 @@ pub enum Metric {
     CommitCharge,
     /// Memory committed to the program in focus alone, in GB.
     GameMemory,
+    /// Page faults of the program in focus that had to read the disk, per
+    /// second.
+    GameHardFaults,
+    /// The program in focus's reads and writes on a disk, in MB/s.
+    GameDiskRead,
+    GameDiskWrite,
+    /// A disk's mean time to complete a transfer, every program's, in ms.
+    DiskResponse,
+    /// The program in focus's network traffic, in KB/s.
+    GameSent,
+    GameReceived,
+    /// Round trip of the game's busiest TCP connection, in ms.
+    Ping,
+    /// How much that round trip varies, in ms.
+    Jitter,
+    /// Segments that connection sent again, in percent of those sent.
+    PacketLoss,
+    /// The longest deferred procedure call of the interval, in µs.
+    DpcLatency,
+    /// The driver it belongs to, as `Value::Text`.
+    DpcDriver,
+    /// The longest interrupt routine of the interval, in µs.
+    IsrLatency,
+    IsrDriver,
 }
 
 #[derive(Clone, Debug, PartialEq)]

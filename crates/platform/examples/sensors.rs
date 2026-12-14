@@ -17,10 +17,10 @@ const INTERVAL: Duration = Duration::from_secs(1);
 fn main() {
     let mut reader = SystemReader::start();
     for _ in 0..READS {
-        reader.update();
+        reader.update(None);
         std::thread::sleep(INTERVAL);
     }
-    reader.update();
+    reader.update(None);
     let report = reader.report();
     println!("{:?}", report.cpu);
     println!("family, model: {:x?}", report.cpu.family_model());
