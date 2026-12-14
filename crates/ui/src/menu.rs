@@ -1369,7 +1369,7 @@ mod tests {
         assert!(row(&screen, 2).starts_with("  Language"));
         assert!(row(&screen, 2).ends_with("automatic"));
         assert!(row(&screen, 3).ends_with("1000 ms"));
-        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide"));
+        assert!(row(&screen, FOOTER_Y).ends_with("F10 hide   Ctrl+F10 hide overlay"));
         let selection = color(theme.selection);
         assert_eq!(screen.buffer[(0, 2)].bg, selection);
         assert_ne!(screen.buffer[(0, 3)].bg, selection);
@@ -1626,6 +1626,17 @@ mod tests {
             assert!(width(text) <= room, "{key} {} > {room}", width(text));
         }
         assert!(labels.len() > 20, "{}", labels.len());
+    }
+
+    #[test]
+    fn every_footer_fits_its_row_in_every_language() {
+        // Drawn from column 1 and not wrapped.
+        let footers = locale_texts(|key| key.starts_with("menu.footer"));
+        for (key, text) in &footers {
+            let shown = text.replace("{key}", "F10");
+            assert!(width(&shown) < WIDTH, "{key} {} {shown}", width(&shown));
+        }
+        assert!(footers.len() >= 20, "{}", footers.len());
     }
 
     #[test]

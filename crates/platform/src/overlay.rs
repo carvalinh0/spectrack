@@ -16,12 +16,12 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_BACK, VK_DOWN, VK_ESCAPE,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_BACK, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowRect,
-    HTCAPTION, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
+    HTCAPTION, HWND_TOPMOST, KillTimer, MSG, PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
     WM_APP, WM_CHAR, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
@@ -36,8 +36,10 @@ const SNAP_MARGIN: i32 = 8;
 const BASE_DPI: u32 = 96;
 
 const MENU_HOTKEY_ID: i32 = 1;
+const HIDE_HOTKEY_ID: i32 = 2;
 
 const TICK_TIMER_ID: usize = 1;
+const GRAPH_TIMER_ID: usize = 2;
 
 /// Posted by the overlay when a drag ends, for the loop that owns the menu.
 const OVERLAY_DROPPED: u32 = WM_APP;
@@ -55,10 +57,19 @@ pub struct Image {
     pub height: u32,
 }
 
-/// What both windows show; no menu means it is closed.
+/// What both windows show; no menu means it is closed, no overlay that it
+/// is hidden.
 pub struct Frame {
-    pub overlay: Image,
+    pub overlay: Option<Image>,
     pub menu: Option<Image>,
+}
+
+/// A global key, with Ctrl held or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    pub control: bool,
+    /// Virtual-key code.
+    pub key: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +89,8 @@ pub enum Key {
 pub enum Event {
     /// The menu key, pressed anywhere.
     MenuKey,
+    /// The key that hides or shows the overlay, pressed anywhere.
+    HideKey,
     /// A key pressed in the menu.
     Key(Key),
     /// A character typed in the menu, after the keyboard layout and any IME.
@@ -91,6 +104,8 @@ pub enum Event {
     Wheel { notches: i16, x: u32, y: u32 },
     /// The update interval passed: read the sensors and frames again.
     Tick,
+    /// Time to move the graphs on, apart from the text's interval.
+    GraphTick,
 }
 
 pub trait App {
@@ -98,14 +113,18 @@ pub trait App {
     /// How often `Event::Tick` comes, asked again after every event so a
     /// changed setting applies at once.
     fn tick_ms(&self) -> u32;
+    /// How often `Event::GraphTick` comes; `None` stops it, so nothing is
+    /// drawn that often while no graph needs it.
+    fn graph_tick_ms(&self) -> Option<u32>;
     /// Returns whether the windows must be drawn again. The pointer moves
     /// many times a second, so a move that changes nothing should say no.
     fn handle(&mut self, event: Event) -> bool;
 }
 
-/// Runs until the overlay window is closed. `menu_key` is a virtual-key code
-/// registered as a global hotkey; it fails when another program holds it.
-pub fn run(app: &mut dyn App, menu_key: u16) -> io::Result<()> {
+/// Runs until the overlay window is closed. Both keys are global hotkeys;
+/// it fails when another program holds the menu key. A hide key another
+/// program holds is left out: the overlay then just cannot be hidden.
+pub fn run(app: &mut dyn App, menu_key: Hotkey, hide_key: Hotkey) -> io::Result<()> {
     // SAFETY: plain call; without it Windows stretches the bitmap font blurry.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: plain query.
@@ -116,18 +135,10 @@ pub fn run(app: &mut dyn App, menu_key: u16) -> io::Result<()> {
         OVERLAY_STYLE | WS_EX_TRANSPARENT,
     )?;
     let menu = layered_window::create("SpectrackMenu", Some(menu_proc), BASE_STYLE)?;
-    // SAFETY: plain call; the hotkey belongs to this thread's queue.
-    if unsafe {
-        RegisterHotKey(
-            null_mut(),
-            MENU_HOTKEY_ID,
-            MOD_NOREPEAT,
-            u32::from(menu_key),
-        )
-    } == 0
-    {
+    if !register(MENU_HOTKEY_ID, menu_key) {
         return Err(io::Error::last_os_error());
     }
+    register(HIDE_HOTKEY_ID, hide_key);
     let mut windows = Windows {
         overlay,
         menu,
@@ -136,11 +147,31 @@ pub fn run(app: &mut dyn App, menu_key: u16) -> io::Result<()> {
         game: null_mut(),
         wheel: 0,
         tick_ms: 0,
+        graph_ms: None,
     };
     let result = windows.run(app);
-    // SAFETY: plain call for the hotkey registered above.
-    unsafe { UnregisterHotKey(null_mut(), MENU_HOTKEY_ID) };
+    // SAFETY: plain calls for the hotkeys registered above; one that was not
+    // registered fails harmlessly.
+    unsafe {
+        UnregisterHotKey(null_mut(), MENU_HOTKEY_ID);
+        UnregisterHotKey(null_mut(), HIDE_HOTKEY_ID);
+    }
     result
+}
+
+/// Whether `hotkey` is now this thread's; it is not while another program
+/// holds it.
+fn register(id: i32, hotkey: Hotkey) -> bool {
+    let control = if hotkey.control { MOD_CONTROL } else { 0 };
+    // SAFETY: plain call; the hotkey belongs to this thread's queue.
+    unsafe {
+        RegisterHotKey(
+            null_mut(),
+            id,
+            MOD_NOREPEAT | control,
+            u32::from(hotkey.key),
+        ) != 0
+    }
 }
 
 struct Windows {
@@ -154,12 +185,15 @@ struct Windows {
     wheel: i32,
     /// The interval the tick timer runs at; 0 before it is armed.
     tick_ms: u32,
+    /// The interval the graph timer runs at; `None` while it is stopped.
+    graph_ms: Option<u32>,
 }
 
 impl Windows {
     fn run(&mut self, app: &mut dyn App) -> io::Result<()> {
         self.show(app.frame())?;
         self.arm_tick(app.tick_ms());
+        self.arm_graph(app.graph_tick_ms());
         // SAFETY: `message` outlives every call that writes to it.
         let mut message: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: as above; the windows belong to this thread.
@@ -174,6 +208,7 @@ impl Windows {
                         self.show(app.frame())?;
                     }
                     self.arm_tick(app.tick_ms());
+                    self.arm_graph(app.graph_tick_ms());
                 }
                 // SAFETY: `message` came from `GetMessageW`.
                 None => unsafe {
@@ -189,6 +224,7 @@ impl Windows {
     /// window procedures.
     fn event(&mut self, message: &MSG) -> Option<Event> {
         match message.message {
+            WM_HOTKEY if message.wParam == HIDE_HOTKEY_ID as WPARAM => Some(Event::HideKey),
             WM_HOTKEY => Some(Event::MenuKey),
             WM_KEYDOWN if message.hwnd == self.menu => {
                 key(message.wParam, shift_down()).map(Event::Key)
@@ -213,6 +249,9 @@ impl Windows {
                 })
             }
             WM_MOUSEWHEEL if message.hwnd == self.menu => self.wheel(message),
+            WM_TIMER if message.hwnd == self.overlay && message.wParam == GRAPH_TIMER_ID => {
+                Some(Event::GraphTick)
+            }
             WM_TIMER if message.hwnd == self.overlay => Some(Event::Tick),
             _ => None,
         }
@@ -225,6 +264,25 @@ impl Windows {
             // SAFETY: live window of this thread; no callback, so the timer
             // arrives as `WM_TIMER` in this loop.
             unsafe { SetTimer(self.overlay, TICK_TIMER_ID, tick_ms, None) };
+        }
+    }
+
+    fn arm_graph(&mut self, graph_ms: Option<u32>) {
+        if graph_ms == self.graph_ms {
+            return;
+        }
+        self.graph_ms = graph_ms;
+        // SAFETY: live window of this thread; as for the tick timer. Killing
+        // a timer that is not running fails harmlessly.
+        unsafe {
+            match graph_ms {
+                Some(ms) => {
+                    SetTimer(self.overlay, GRAPH_TIMER_ID, ms, None);
+                }
+                None => {
+                    KillTimer(self.overlay, GRAPH_TIMER_ID);
+                }
+            }
         }
     }
 
@@ -245,10 +303,19 @@ impl Windows {
     }
 
     fn show(&mut self, frame: Frame) -> io::Result<()> {
-        draw(self.overlay, &frame.overlay, self.scale)?;
-        snap(self.overlay);
-        // SAFETY: live window of this thread.
-        unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };
+        match &frame.overlay {
+            Some(image) => {
+                draw(self.overlay, image, self.scale)?;
+                snap(self.overlay);
+                // SAFETY: live window of this thread.
+                unsafe { ShowWindow(self.overlay, SW_SHOWNOACTIVATE) };
+            }
+            // SAFETY: live window of this thread; hidden, it still gets the
+            // timers.
+            None => unsafe {
+                ShowWindow(self.overlay, SW_HIDE);
+            },
+        }
         match frame.menu {
             Some(image) => {
                 draw(self.menu, &image, self.scale)?;

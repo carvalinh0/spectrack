@@ -10,7 +10,7 @@
 //! share, and the charge of Bluetooth mice and headsets.
 //! A kernel trace of our own gives the game's disk, network and page-fault
 //! activity and the longest DPC and interrupt. F10 opens the
-//! settings menu. Until the tray icon (step 5), closing the console ends the
+//! settings menu and Ctrl+F10 hides the overlay. Until the tray icon (step 5), closing the console ends the
 //! program.
 
 use spectrack_core::battery;
@@ -32,8 +32,8 @@ use spectrack_core::tcp;
 use spectrack_core::theme::Theme;
 use spectrack_core::windows;
 use spectrack_platform::{
-    App, Event, Frame, FramesStatus, GpuReader, Image, KernelReader, Key, PresentMon, SystemReader,
-    SystemReport,
+    App, Event, Frame, FramesStatus, GpuReader, Hotkey, Image, KernelReader, Key, PresentMon,
+    SystemReader, SystemReport,
 };
 use spectrack_render::{Fonts, Opacity};
 use spectrack_ui::{Action, Input, Menu, Screen};
@@ -41,9 +41,23 @@ use spectrack_ui::{Action, Input, Menu, Screen};
 /// Bars that fit the overlay's graph: 330 px at 3 px per bar.
 const GRAPH_FRAMES: usize = 110;
 
-/// Virtual-key code of F10, the default menu key, and its name on screen.
-const MENU_KEY: u16 = 0x79;
+/// F10, the default menu key, and its name on screen.
+const MENU_KEY: Hotkey = Hotkey {
+    control: false,
+    key: 0x79,
+};
 const MENU_KEY_NAME: &str = "F10";
+/// Ctrl+F10 hides or shows the overlay. Ctrl keeps it off F10 alone, and
+/// Shift+F10 is Windows' context-menu key; keys become settings in step 5.
+const HIDE_KEY: Hotkey = Hotkey {
+    control: true,
+    key: 0x79,
+};
+
+/// The frame-time graph moves on at about every frame of a 60 Hz screen:
+/// Windows' timers do not come faster than its 15.6 ms clock tick, so a
+/// shorter interval would draw no more often.
+const GRAPH_TICK_MS: u32 = 16;
 
 /// The menu is read closely, and `configurações.png` is opaque.
 const MENU_ALPHA: u8 = 255;
@@ -78,8 +92,10 @@ fn main() -> std::io::Result<()> {
         kernel,
         snapshot,
         system_language: Language::from_locale_name(&spectrack_platform::user_language()),
+        hidden: false,
     };
-    spectrack_platform::run(&mut app, MENU_KEY)
+    app.refresh();
+    spectrack_platform::run(&mut app, MENU_KEY, HIDE_KEY)
 }
 
 struct Spectrack {
@@ -92,26 +108,17 @@ struct Spectrack {
     gpus: GpuReader,
     system: SystemReader,
     kernel: KernelReader,
-    /// Rebuilt each frame from `frames`, so the lows follow the setting.
+    /// Rebuilt at each update interval and after each change in the menu, so
+    /// the text keeps still between intervals while graphs move on.
     snapshot: Snapshot,
     /// Used while the language setting is automatic.
     system_language: Language,
+    /// Hidden by the hide key; the readers keep running.
+    hidden: bool,
 }
 
 impl App for Spectrack {
     fn frame(&mut self) -> Frame {
-        self.snapshot = snapshot(
-            &self.frames,
-            &self.gpus,
-            &self.system,
-            &self.kernel,
-            self.settings.lows,
-        );
-        // Bridged sensors are chosen in the layout, so they are read here.
-        let bridged = &self.system.report().bridge;
-        self.settings.layout.add_bridged(bridged);
-        let readings = bridge::readings(&self.settings.layout, bridged);
-        self.snapshot.readings.extend(readings);
         let texts = self.texts();
         let (settings, theme) = (&self.settings, &self.theme);
         let overlay = spectrack_ui::overlay(
@@ -125,21 +132,24 @@ impl App for Spectrack {
             .menu
             .as_ref()
             .map(|menu| menu.screen(settings, &self.snapshot, theme, &texts, MENU_KEY_NAME));
+        let opacity = Opacity {
+            text: settings.text_alpha(),
+            graphs: settings.graph_alpha(),
+        };
         Frame {
-            overlay: self.image(
-                &overlay,
-                settings.window_alpha(theme),
-                Opacity {
-                    text: settings.text_alpha(),
-                    graphs: settings.graph_alpha(),
-                },
-            ),
+            overlay: (!self.hidden)
+                .then(|| self.image(&overlay, settings.window_alpha(theme), opacity)),
             menu: menu.map(|menu| self.image(&menu, MENU_ALPHA, Opacity::FULL)),
         }
     }
 
     fn tick_ms(&self) -> u32 {
         self.settings.update_interval_ms
+    }
+
+    fn graph_tick_ms(&self) -> Option<u32> {
+        let graph = !self.hidden && self.settings.layout.draws_frame_time_graph();
+        graph.then_some(GRAPH_TICK_MS)
     }
 
     fn handle(&mut self, event: Event) -> bool {
@@ -149,6 +159,16 @@ impl App for Spectrack {
                 self.gpus.update();
                 self.system.update(self.frames.process_id);
                 self.kernel.update();
+                self.refresh();
+                return true;
+            }
+            Event::GraphTick => {
+                self.frames.update();
+                self.move_frame_time_graph();
+                return !self.hidden;
+            }
+            Event::HideKey => {
+                self.hidden = !self.hidden;
                 return true;
             }
             Event::MenuKey => {
@@ -188,11 +208,44 @@ impl App for Spectrack {
             self.menu = None;
             return true;
         }
-        before.is_none_or(|before| before != *menu)
+        let changed = before.is_none_or(|before| before != *menu);
+        if changed {
+            // A setting such as the lows changes what the text shows.
+            self.refresh();
+        }
+        changed
     }
 }
 
 impl Spectrack {
+    /// Reads every reader's latest values into the snapshot.
+    fn refresh(&mut self) {
+        self.snapshot = snapshot(
+            &self.frames,
+            &self.gpus,
+            &self.system,
+            &self.kernel,
+            self.settings.lows,
+        );
+        // Bridged sensors are chosen in the layout, so they are read here.
+        let bridged = &self.system.report().bridge;
+        self.settings.layout.add_bridged(bridged);
+        let readings = bridge::readings(&self.settings.layout, bridged);
+        self.snapshot.readings.extend(readings);
+    }
+
+    /// Only the graph takes the frames that came since the last interval;
+    /// the frame time's text waits for the next one.
+    fn move_frame_time_graph(&mut self) {
+        let history = self.frames.history();
+        let frame_time = self.snapshot.readings.iter_mut().find(|reading| {
+            reading.component.kind == Kind::Frames && reading.metric == Metric::FrameTime
+        });
+        if let Some(reading) = frame_time {
+            reading.history = history;
+        }
+    }
+
     fn texts(&self) -> Texts {
         Texts::load(self.settings.language.unwrap_or(self.system_language))
     }

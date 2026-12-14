@@ -31,6 +31,6 @@ pub use foreground::foreground_process_id;
 pub use gpu_reader::{GpuDevice, GpuReader, GpuReport};
 pub use kernel_trace::KernelReader;
 pub use locale::user_language;
-pub use overlay::{App, Event, Frame, Image, Key, run};
+pub use overlay::{App, Event, Frame, Hotkey, Image, Key, run};
 pub use presentmon::{FramesStatus, PresentMon};
 pub use system_reader::{SystemReader, SystemReport};

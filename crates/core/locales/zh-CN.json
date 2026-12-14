@@ -80,7 +80,7 @@
   "menu.tab.stats": "统计",
   "menu.tab.stats.subtitle": "叠加层显示的内容。",
   "menu.applies_now": "立即生效。",
-  "menu.footer": "上/下   左/右 翻页   Enter 更改   Esc 关闭   {key} 隐藏",
+  "menu.footer": "上/下   左/右 翻页   Enter 更改   Esc 关闭   {key} 隐藏   Ctrl+{key} 隐藏叠加层",
   "setting.language": "语言",
   "setting.language.description": "菜单和叠加层的语言。",
   "setting.update_interval": "更新间隔",
