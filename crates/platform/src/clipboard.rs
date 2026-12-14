@@ -2,7 +2,8 @@
 //! the lines the Info tab copies.
 
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::GlobalFree;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use windows_sys::Win32::Foundation::{GlobalFree, HWND};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
@@ -12,6 +13,15 @@ use windows_sys::Win32::System::Memory::{
 
 /// Windows' UTF-16 text format (`CF_UNICODETEXT`).
 const UNICODE_TEXT: u32 = 13;
+
+/// The menu's window. Opened with a null owner, `EmptyClipboard` leaves the
+/// clipboard without one, and Windows' documentation says
+/// `SetClipboardData` then fails.
+static OWNER: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
+
+pub(crate) fn set_owner(window: HWND) {
+    OWNER.store(window, Ordering::Relaxed);
+}
 
 /// The clipboard's text, up to its first null; `None` when it holds no
 /// text or another program has it open.
@@ -44,8 +54,9 @@ pub fn clipboard_text() -> Option<String> {
 /// another program has the clipboard open.
 pub fn set_clipboard_text(text: &str) -> bool {
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    // SAFETY: plain call; a null owner ties the clipboard to this task.
-    if unsafe { OpenClipboard(null_mut()) } == 0 {
+    // SAFETY: plain call; the owner is our menu window, or null before it
+    // exists.
+    if unsafe { OpenClipboard(OWNER.load(Ordering::Relaxed)) } == 0 {
         return false;
     }
     // SAFETY: the clipboard is open until `CloseClipboard`. The block holds

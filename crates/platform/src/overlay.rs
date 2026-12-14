@@ -17,7 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     ScreenToClient,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_BACK, VK_DOWN,
@@ -28,8 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetMessageW, GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer, MSG,
     PostMessageW, PostQuitMessage, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WHEEL_DELTA, WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DESTROY, WM_EXITSIZEMOVE, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WHEEL_DELTA, WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
     WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT,
 };
@@ -60,6 +60,9 @@ const TRAY_CALLBACK: u32 = WM_APP + 1;
 const TRAY_CLICK: u32 = WM_APP + 2;
 /// Posted by the overlay when the taskbar comes back without the icon.
 const TRAY_RESTORE: u32 = WM_APP + 3;
+/// Posted by either window when it moved to a monitor of another DPI, so
+/// both are drawn again at their monitors' scales.
+const DPI_CHANGED: u32 = WM_APP + 4;
 
 /// Topmost, out of the taskbar and the Alt+Tab list.
 const BASE_STYLE: WINDOW_EX_STYLE = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -162,21 +165,20 @@ pub trait App {
 pub fn run(app: &mut dyn App) -> io::Result<()> {
     // SAFETY: plain call; without it Windows stretches the bitmap font blurry.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    // SAFETY: plain query.
-    let scale = pixel_scale(unsafe { GetDpiForSystem() });
     let overlay = layered_window::create(
         "SpectrackOverlay",
         Some(overlay_proc),
         OVERLAY_STYLE | WS_EX_TRANSPARENT,
     )?;
     let menu = layered_window::create("SpectrackMenu", Some(menu_proc), BASE_STYLE)?;
+    crate::clipboard::set_owner(menu);
     let mut windows = Windows {
         overlay,
         menu,
         overlay_surface: Surface::new(),
         menu_surface: Surface::new(),
         tray: Tray::add(overlay, TRAY_CALLBACK),
-        scale,
+        menu_dpi_scale: 1,
         menu_open: false,
         game: null_mut(),
         wheel: 0,
@@ -221,13 +223,15 @@ struct Windows {
     overlay_surface: Surface,
     menu_surface: Surface,
     tray: Tray,
-    scale: u32,
+    /// The menu's whole-pixel scale for its monitor's DPI, from its last
+    /// drawing, so clicks map to the image as it was drawn.
+    menu_dpi_scale: u32,
     menu_open: bool,
     /// The window that had the focus before the menu took it.
     game: HWND,
     /// Wheel delta short of a whole notch, see `wheel_notches`.
     wheel: i32,
-    /// The menu's own zoom on top of `scale`, from the last frame.
+    /// The menu's own zoom on top of `menu_dpi_scale`, from the last frame.
     menu_zoom: u32,
     /// The size of the menu's last image.
     menu_size: (u32, u32),
@@ -264,6 +268,10 @@ impl Windows {
                 TRAY_CLICK => self.tray_click(message.wParam as u32, app),
                 TRAY_RESTORE => {
                     self.tray.show(TRAY_CALLBACK);
+                    continue;
+                }
+                DPI_CHANGED => {
+                    self.show(app.frame())?;
                     continue;
                 }
                 WM_TIMER if message.wParam == FOLLOW_TIMER_ID => {
@@ -315,36 +323,33 @@ impl Windows {
         match message.message {
             WM_HOTKEY if message.wParam == HIDE_HOTKEY_ID as WPARAM => Some(Event::HideKey),
             WM_HOTKEY => Some(Event::MenuKey),
-            WM_KEYDOWN if message.hwnd == self.menu => {
-                key(message.wParam, shift_down()).map(Event::Key)
-            }
-            WM_CHAR if message.hwnd == self.menu => char_event(message.wParam),
-            WM_LBUTTONDOWN if message.hwnd == self.menu => {
-                let (x, y) = client_point(message.lParam);
-                Some(Event::Click {
-                    x: x / self.menu_scale(),
-                    y: y / self.menu_scale(),
-                })
-            }
-            WM_MOUSEMOVE if message.hwnd == self.menu => {
-                let (x, y) = client_point(message.lParam);
-                Some(Event::Hover {
-                    x: x / self.menu_scale(),
-                    y: y / self.menu_scale(),
-                })
-            }
-            WM_MOUSEWHEEL if message.hwnd == self.menu => self.wheel(message),
             WM_TIMER if message.hwnd == self.overlay && message.wParam == GRAPH_TIMER_ID => {
                 Some(Event::GraphTick)
             }
             WM_TIMER if message.hwnd == self.overlay => Some(Event::Tick),
+            _ if message.hwnd == self.menu => self.menu_event(message),
+            _ => None,
+        }
+    }
+
+    /// Keys, characters and the pointer on the menu, in its image's pixels.
+    fn menu_event(&mut self, message: &MSG) -> Option<Event> {
+        let scale = self.menu_scale();
+        let (x, y) = client_point(message.lParam);
+        let (x, y) = (x / scale, y / scale);
+        match message.message {
+            WM_KEYDOWN => key(message.wParam, shift_down()).map(Event::Key),
+            WM_CHAR => char_event(message.wParam),
+            WM_LBUTTONDOWN => Some(Event::Click { x, y }),
+            WM_MOUSEMOVE => Some(Event::Hover { x, y }),
+            WM_MOUSEWHEEL => self.wheel(message),
             _ => None,
         }
     }
 
     /// Screen pixels per pixel of the menu's image.
     fn menu_scale(&self) -> u32 {
-        self.scale * self.menu_zoom
+        self.menu_dpi_scale * self.menu_zoom
     }
 
     /// Registers the keys again when they changed. A key another program
@@ -414,7 +419,7 @@ impl Windows {
         self.arm_follow(frame.overlay.is_some() && frame.anchor == Anchor::Window);
         match &frame.overlay {
             Some(image) => {
-                let scale = self.scale * frame.overlay_zoom.max(1);
+                let scale = dpi_scale(self.overlay) * frame.overlay_zoom.max(1);
                 draw(self.overlay, &mut self.overlay_surface, image, scale)?;
                 self.follow();
                 // SAFETY: live window of this thread.
@@ -432,6 +437,7 @@ impl Windows {
                 let rescaled =
                     zoom != self.menu_zoom || self.menu_size != (image.width, image.height);
                 (self.menu_zoom, self.menu_size) = (zoom, (image.width, image.height));
+                self.menu_dpi_scale = dpi_scale(self.menu);
                 let scale = self.menu_scale();
                 draw(self.menu, &mut self.menu_surface, &image, scale)?;
                 if !self.menu_open {
@@ -559,19 +565,27 @@ fn char_event(code: WPARAM) -> Option<Event> {
 }
 
 fn key(code: WPARAM, shift: bool) -> Option<Key> {
-    let key = match u16::try_from(code).ok()? {
-        VK_UP if shift => Key::ShiftUp,
-        VK_DOWN if shift => Key::ShiftDown,
-        VK_UP => Key::Up,
-        VK_DOWN => Key::Down,
+    let code = u16::try_from(code).ok()?;
+    let key = match code {
         VK_BACK => Key::Backspace,
         VK_LEFT => Key::Left,
         VK_RIGHT => Key::Right,
         VK_RETURN => Key::Enter,
         VK_ESCAPE => Key::Escape,
-        _ => return None,
+        _ => return vertical(code, shift),
     };
     Some(key)
+}
+
+/// Up and Down; with Shift they move the selected row.
+fn vertical(code: u16, shift: bool) -> Option<Key> {
+    match (code, shift) {
+        (VK_UP, true) => Some(Key::ShiftUp),
+        (VK_DOWN, true) => Some(Key::ShiftDown),
+        (VK_UP, false) => Some(Key::Up),
+        (VK_DOWN, false) => Some(Key::Down),
+        _ => None,
+    }
 }
 
 /// The signed client coordinates packed in a mouse message, clamped to the
@@ -603,6 +617,13 @@ fn wheel_notches(pending: &mut i32, delta: i16) -> i16 {
 /// 300%; between them the overlay stays at the smaller whole size.
 fn pixel_scale(dpi: u32) -> u32 {
     (dpi / BASE_DPI).max(1)
+}
+
+/// The scale for the monitor `window` is on: with per-monitor DPI, each
+/// monitor has its own.
+fn dpi_scale(window: HWND) -> u32 {
+    // SAFETY: plain query on a live window of this thread.
+    pixel_scale(unsafe { GetDpiForWindow(window) })
 }
 
 fn draw(window: HWND, surface: &mut Surface, image: &Image, scale: u32) -> io::Result<()> {
@@ -768,6 +789,10 @@ unsafe extern "system" fn overlay_proc(
                 PostQuitMessage(0);
                 0
             }
+            WM_DPICHANGED => {
+                PostMessageW(window, DPI_CHANGED, 0, 0);
+                0
+            }
             _ => DefWindowProcW(window, message, wparam, lparam),
         }
     }
@@ -780,7 +805,17 @@ unsafe extern "system" fn menu_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: called by Windows on this thread with a live window handle.
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    unsafe {
+        match message {
+            // The image sets the size, so the size Windows suggests is not
+            // taken.
+            WM_DPICHANGED => {
+                PostMessageW(window, DPI_CHANGED, 0, 0);
+                0
+            }
+            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -861,6 +896,34 @@ mod tests {
         assert_eq!(pixel_scale(192), 2);
         assert_eq!(pixel_scale(288), 3);
         assert_eq!(pixel_scale(72), 1);
+    }
+
+    #[test]
+    fn arrows_move_the_row_with_shift_and_other_keys_ignore_it() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F1;
+        let keys = |shift| {
+            [
+                VK_UP, VK_DOWN, VK_LEFT, VK_RETURN, VK_ESCAPE, VK_BACK, VK_F1,
+            ]
+            .map(|code| key(WPARAM::from(code), shift))
+        };
+        assert_eq!(
+            keys(false),
+            [
+                Some(Key::Up),
+                Some(Key::Down),
+                Some(Key::Left),
+                Some(Key::Enter),
+                Some(Key::Escape),
+                Some(Key::Backspace),
+                None
+            ]
+        );
+        let shifted = keys(true);
+        assert_eq!(
+            shifted[..3],
+            [Some(Key::ShiftUp), Some(Key::ShiftDown), Some(Key::Left)]
+        );
     }
 
     #[test]

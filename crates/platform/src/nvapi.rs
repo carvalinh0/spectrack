@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -65,6 +66,16 @@ struct Gpu {
 
 /// The library stays loaded for the life of the process: the GPU thread
 /// keeps it until Spectrack closes.
+/// NVAPI's module, freed when it does not start.
+struct Library(HMODULE);
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        // SAFETY: loaded in `load` and not used after this.
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
 pub struct NvApi {
     thermal: Option<Thermal>,
     volt: Option<Volt>,
@@ -81,6 +92,7 @@ impl NvApi {
         if module.is_null() {
             return None;
         }
+        let library = Library(module);
         // SAFETY: `module` is NVAPI and its only export used is
         // `nvapi_QueryInterface`, which takes an ID and returns a function.
         let query: unsafe extern "C" fn(u32) -> *mut c_void = unsafe {
@@ -104,6 +116,9 @@ impl NvApi {
         if unsafe { initialize() } != OK {
             return None;
         }
+        // Started, NVAPI may hold state in the module: it stays loaded for
+        // the rest of the run.
+        std::mem::forget(library);
         let mut handles = [null_mut(); MAX_GPUS];
         let mut count = 0;
         // SAFETY: NVAPI writes at most `MAX_GPUS` handles and the count.
