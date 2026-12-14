@@ -493,6 +493,7 @@ fn short_name(component: Component, texts: &Texts) -> &str {
         Kind::Network => texts.get("overlay.network"),
         Kind::Kernel => texts.get("overlay.kernel"),
         Kind::Board => texts.get("overlay.board"),
+        Kind::Windows => texts.get("overlay.windows"),
         Kind::Program => texts.get("overlay.program"),
         Kind::Spectrack => texts.get("overlay.spectrack"),
     }
@@ -539,6 +540,12 @@ fn system_label_key(metric: Metric) -> Option<&'static str> {
         Metric::IsrLatency | Metric::IsrDriver => "overlay.isr",
         Metric::BoardTemperatures => "overlay.temperatures",
         Metric::DimmTemperatures => "overlay.dimms",
+        Metric::ContextSwitches => "overlay.context_switches",
+        Metric::ProcessorQueue => "overlay.processor_queue",
+        Metric::DpcTime => "overlay.dpc_time",
+        Metric::InterruptTime => "overlay.interrupt_time",
+        Metric::PagingRate => "overlay.paging",
+        Metric::StandbyMemory => "overlay.standby",
         _ => return None,
     };
     Some(key)
@@ -646,7 +653,9 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
 fn system_slots(reading: &Reading) -> Option<Slots> {
     let value = number(reading);
     let slots = match reading.metric {
-        Metric::GameHardFaults => Slots::Wide(with_unit(format::whole(value), "/s")),
+        Metric::GameHardFaults | Metric::ContextSwitches | Metric::PagingRate => {
+            Slots::Wide(with_unit(format::whole(value), "/s"))
+        }
         Metric::GameDiskRead | Metric::GameDiskWrite => {
             Slots::Wide(with_unit(format::one_decimal(value), " MB/s"))
         }
@@ -656,6 +665,11 @@ fn system_slots(reading: &Reading) -> Option<Slots> {
         }
         Metric::Ping | Metric::Jitter => Slots::Wide(with_unit(format::whole(value), " ms")),
         Metric::PacketLoss => Slots::Wide(with_unit(format::one_decimal(value), "%")),
+        Metric::DpcTime | Metric::InterruptTime => {
+            Slots::One(with_unit(format::one_decimal(value), "%"))
+        }
+        Metric::ProcessorQueue => Slots::One(format::whole(value)),
+        Metric::StandbyMemory => Slots::One(with_unit(format::one_decimal(value), " GB")),
         Metric::DpcLatency | Metric::IsrLatency => {
             Slots::One(with_unit(format::whole(value), " µs"))
         }
@@ -700,12 +714,13 @@ fn accent(kind: Kind, theme: &Theme) -> Rgb {
         Kind::Cpu => theme.cpu,
         Kind::Gpu => theme.gpu,
         Kind::Memory => theme.ram,
-        // Disks, network, kernel and board have no accent in `infos.png`;
-        // program texts take no line or graph.
+        // Disks, network, kernel, board and Windows' counters have no
+        // accent in `infos.png`; program texts take no line or graph.
         Kind::Disk
         | Kind::Network
         | Kind::Kernel
         | Kind::Board
+        | Kind::Windows
         | Kind::Program
         | Kind::Spectrack => theme.value,
     }
@@ -1277,7 +1292,7 @@ mod tests {
             assert!(text.starts_with(&format!("{label} ")), "{text}");
             assert!(text.ends_with(&format!(" {value}")), "{text}");
         }
-        layout.blocks[8].title = Title::Name;
+        layout.blocks[9].title = Title::Name;
         assert_eq!(row(&screen_of(&snapshot, &layout), 10), "Cyberpunk 2077");
     }
 
@@ -1289,5 +1304,41 @@ mod tests {
         assert_eq!(text_of_size(&screen, TextSize::Large), None);
         assert!(row(&screen, 0).starts_with("60 (119) fps"));
         assert!(row(&screen, 0).ends_with("16.8 ms"));
+    }
+
+    #[test]
+    fn windows_counters_show_their_units_and_tenths_of_a_percent() {
+        let mut layout = Layout::default();
+        layout
+            .blocks
+            .retain(|b| b.component == Some(component(Kind::Windows)));
+        layout.blocks[0]
+            .items
+            .iter_mut()
+            .for_each(|i| i.shown = true);
+        let snapshot = Snapshot {
+            names: Vec::new(),
+            readings: vec![
+                number(Kind::Windows, Metric::ContextSwitches, 52_000.0),
+                number(Kind::Windows, Metric::ProcessorQueue, 3.0),
+                number(Kind::Windows, Metric::DpcTime, 1.26),
+                number(Kind::Windows, Metric::InterruptTime, 0.04),
+                number(Kind::Windows, Metric::PagingRate, 12.0),
+                number(Kind::Windows, Metric::StandbyMemory, 3.46),
+            ],
+        };
+        let screen = screen_of(&snapshot, &layout);
+        let text: Vec<String> = (0..screen.buffer.area.height)
+            .map(|y| row(&screen, y))
+            .collect();
+        for wanted in [
+            "switches", "52000/s", "queue", " 3", "DPC time", "1.3%", "IRQ time", "0.0%", "paging",
+            "12/s", "standby", "3.5 GB",
+        ] {
+            assert!(
+                text.iter().any(|row| row.contains(wanted)),
+                "{wanted} in {text:?}"
+            );
+        }
     }
 }
