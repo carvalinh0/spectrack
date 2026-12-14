@@ -68,6 +68,7 @@ const BASE_STYLE: WINDOW_EX_STYLE = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
 const OVERLAY_STYLE: WINDOW_EX_STYLE = BASE_STYLE | WS_EX_NOACTIVATE;
 
 /// Straight RGBA pixels, row by row, at 100% scaling.
+#[derive(Clone)]
 pub struct Image {
     pub pixels: Vec<[u8; 4]>,
     pub width: u32,

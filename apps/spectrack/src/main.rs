@@ -45,10 +45,14 @@ use spectrack_platform::{
 use spectrack_render::{Fonts, Opacity, overlay_size};
 use spectrack_ui::{Action, Input, Menu, Screen};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
-/// Bars that fit the overlay's graph: 330 px at 3 px per bar.
-const GRAPH_FRAMES: usize = 110;
+/// Frames kept for the overlay's graph, which crops the oldest that do not
+/// fit. Terminus fits 110 bars at 100% and 120 at 150% (480 px at 4 px per
+/// bar); 160 leaves room for an installed font up to 16 px wide at 3 px per
+/// bar, or 21 px at 4.
+const GRAPH_FRAMES: usize = 160;
 
 /// VK_F1; F2 to F12 follow it.
 const VK_F1: u16 = 0x70;
@@ -82,13 +86,15 @@ fn main() -> std::io::Result<()> {
         load_settings(spectrack_platform::config_path(), system_language);
     let snapshot = snapshot(&frames, &gpus, &system, &kernel, settings.lows);
     settings.layout.add_detected(&snapshot.components());
+    let embedded = Rc::new(Fonts::embedded());
     let mut app = Spectrack {
         settings,
         menu: None,
+        menu_image: None,
         theme: Theme::default(),
         theme_name: None,
-        fonts: Fonts::embedded(),
-        overlay_fonts: Fonts::embedded(),
+        fonts: Rc::clone(&embedded),
+        overlay_fonts: embedded,
         overlay_font: (overlay_size(100).0, FontChoice::default()),
         menu_font: (overlay_size(100).0, FontChoice::default()),
         installed_fonts: None,
@@ -150,16 +156,22 @@ struct Spectrack {
     settings: Settings,
     /// `None` while the menu is closed.
     menu: Option<Menu>,
+    /// The menu's last image, kept while only the frame-time graph moves:
+    /// the menu shows no graph, and rebuilding it every 16 ms cost the most
+    /// of a graph tick.
+    menu_image: Option<Image>,
     theme: Theme,
     /// The imported theme `theme` was read from; `None` for the built-in one.
     theme_name: Option<String>,
     /// The menu's font, at the size of the menu scale; its cells are where
     /// clicks land.
-    fonts: Fonts,
+    /// Shared with `overlay_fonts` when both scales are the same, so a font
+    /// is read and parsed once.
+    fonts: Rc<Fonts>,
     /// The height and font `fonts` was built for.
     menu_font: (u32, FontChoice),
     /// The overlay's font, at the size of the overlay scale.
-    overlay_fonts: Fonts,
+    overlay_fonts: Rc<Fonts>,
     /// The height and font `overlay_fonts` was built for.
     overlay_font: (u32, FontChoice),
     /// `None` until a font list is first needed.
@@ -187,42 +199,29 @@ impl App for Spectrack {
         let (height, zoom) = overlay_size(self.settings.overlay_scale);
         let wanted = (height, self.settings.font.clone());
         if wanted != self.overlay_font {
-            self.overlay_fonts = fonts(&wanted, self.font_file(&wanted.1));
+            self.overlay_fonts = self.fonts_for(&wanted);
             self.overlay_font = wanted;
         }
         let (menu_height, menu_zoom) = overlay_size(self.settings.menu_scale);
         let wanted = (menu_height, self.settings.font.clone());
         if wanted != self.menu_font {
-            self.fonts = fonts(&wanted, self.font_file(&wanted.1));
+            self.fonts = self.fonts_for(&wanted);
             self.menu_font = wanted;
         }
         let texts = self.texts();
-        let (settings, theme) = (&self.settings, &self.theme);
-        let overlay = spectrack_ui::overlay(
-            &self.snapshot,
-            &settings.layout,
-            theme,
-            &texts,
-            &settings.menu_key.name(),
-        );
-        let menu = self
-            .menu
-            .as_ref()
-            .map(|menu| menu.screen(settings, &self.snapshot, theme, &texts));
-        let opacity = Opacity {
-            text: settings.text_alpha(),
-            graphs: settings.graph_alpha(),
-        };
+        if self.menu.is_none() {
+            self.menu_image = None;
+        } else if self.menu_image.is_none() {
+            self.menu_image = self.menu_image(&texts);
+        }
+        let settings = &self.settings;
         Frame {
-            overlay: (!self.hidden).then(|| {
-                let alpha = settings.window_alpha(theme);
-                self.image(&overlay, &self.overlay_fonts, alpha, opacity)
-            }),
+            overlay: (!self.hidden).then(|| self.overlay_image(&texts)),
             overlay_zoom: zoom,
             overlay_position: settings.overlay_position,
             anchor: settings.anchor,
             menu_zoom,
-            menu: menu.map(|menu| self.image(&menu, &self.fonts, MENU_ALPHA, Opacity::FULL)),
+            menu: self.menu_image.clone(),
         }
     }
 
@@ -248,6 +247,9 @@ impl App for Spectrack {
     }
 
     fn handle(&mut self, event: Event) -> bool {
+        if !matches!(event, Event::GraphTick) {
+            self.menu_image = None;
+        }
         let input = match event {
             Event::Tick => {
                 self.frames.update();
@@ -316,7 +318,7 @@ impl App for Spectrack {
             return false;
         };
         // Only a pointer move is compared: it is the one that comes in floods.
-        let before = matches!(input, Input::Hover { .. }).then(|| menu.clone());
+        let before = matches!(input, Input::Hover { .. }).then(|| menu.pointer_state());
         match menu.handle(input, &mut self.settings, &self.snapshot, &texts) {
             Action::Close => {
                 self.menu = None;
@@ -350,7 +352,7 @@ impl App for Spectrack {
             }
             Action::Stay => {}
         }
-        let changed = before.is_none_or(|before| before != *menu);
+        let changed = before.is_none_or(|before| before != menu.pointer_state());
         if changed {
             // A setting such as the lows changes what the text shows.
             self.refresh();
@@ -569,6 +571,41 @@ impl Spectrack {
             (x / self.fonts.cell_width()) as u16,
             (y / self.fonts.cell_height()) as u16,
         )
+    }
+
+    /// The fonts for `wanted`, shared with the other window's when it uses
+    /// the same ones.
+    fn fonts_for(&mut self, wanted: &(u32, FontChoice)) -> Rc<Fonts> {
+        if *wanted == self.overlay_font {
+            return Rc::clone(&self.overlay_fonts);
+        }
+        if *wanted == self.menu_font {
+            return Rc::clone(&self.fonts);
+        }
+        Rc::new(fonts(wanted, self.font_file(&wanted.1)))
+    }
+
+    fn overlay_image(&self, texts: &Texts) -> Image {
+        let settings = &self.settings;
+        let overlay = spectrack_ui::overlay(
+            &self.snapshot,
+            &settings.layout,
+            &self.theme,
+            texts,
+            &settings.menu_key.name(),
+        );
+        let opacity = Opacity {
+            text: settings.text_alpha(),
+            graphs: settings.graph_alpha(),
+        };
+        let alpha = settings.window_alpha(&self.theme);
+        self.image(&overlay, &self.overlay_fonts, alpha, opacity)
+    }
+
+    fn menu_image(&self, texts: &Texts) -> Option<Image> {
+        let menu = self.menu.as_ref()?;
+        let screen = menu.screen(&self.settings, &self.snapshot, &self.theme, texts);
+        Some(self.image(&screen, &self.fonts, MENU_ALPHA, Opacity::FULL))
     }
 
     fn image(&self, screen: &Screen, fonts: &Fonts, alpha: u8, opacity: Opacity) -> Image {
@@ -936,6 +973,26 @@ fn hotkey(shortcut: Shortcut) -> Hotkey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A graph with fewer frames than bars leaves its left part empty.
+    #[test]
+    fn the_frame_time_graph_holds_a_bar_for_each_place_at_every_terminus_size() {
+        let texts = Texts::load(Language::En);
+        let layout = Settings::default().layout;
+        let screen = spectrack_ui::overlay(
+            &Snapshot::default(),
+            &layout,
+            &Theme::default(),
+            &texts,
+            "F10",
+        );
+        let columns = u32::from(screen.buffer.area.width);
+        for (height, _) in [100, 125, 150].map(overlay_size) {
+            let fonts = Fonts::terminus(height, true);
+            let bars = columns * fonts.cell_width() / (fonts.bar_width() + fonts.bar_gap());
+            assert!(bars as usize <= GRAPH_FRAMES, "{height} px: {bars} bars");
+        }
+    }
 
     #[test]
     fn a_theme_without_a_name_takes_its_file_name() {

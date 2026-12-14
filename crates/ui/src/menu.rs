@@ -399,6 +399,20 @@ impl Menu {
         self.editing.is_some() && self.selected(settings) == Row::Edit(Field::ImportTheme)
     }
 
+    /// What a pointer move can change: the selection, the scroll and the
+    /// message it clears. Compared before and after a move to tell whether
+    /// the menu needs drawing again, as moves come in floods and cloning
+    /// the whole menu for each cost more than the comparison saves.
+    pub fn pointer_state(&self) -> impl PartialEq + use<> {
+        (
+            self.tab,
+            self.row,
+            self.top,
+            self.page,
+            self.message.is_some(),
+        )
+    }
+
     /// Undoes a choice still open, as when the menu closes by its key in the
     /// middle of one, so a previewed value is not saved. A move of the
     /// overlay made meanwhile is the user's and stays.
@@ -2286,6 +2300,24 @@ mod tests {
         assert_eq!(settings.update_interval_ms, 1000);
         press(&mut menu, &mut settings, &[click(5), Input::Right]);
         assert_eq!((settings.update_interval_ms, menu.tab), (1000, 1));
+    }
+
+    #[test]
+    fn the_pointer_state_changes_only_with_what_the_pointer_moved() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        let hover = |row| Input::Hover { column: 5, row };
+        press(&mut menu, &mut settings, &[hover(ROWS_TOP + 1)]);
+        let before = menu.pointer_state();
+        press(&mut menu, &mut settings, &[hover(ROWS_TOP + 1)]);
+        assert!(menu.pointer_state() == before);
+        press(&mut menu, &mut settings, &[hover(ROWS_TOP + 2)]);
+        assert!(menu.pointer_state() != before);
+        let before = menu.pointer_state();
+        menu.set_message("copied".into());
+        press(&mut menu, &mut settings, &[hover(ROWS_TOP + 2)]);
+        assert!(menu.pointer_state() == before);
+        menu.set_message("copied".into());
+        assert!(menu.pointer_state() != before);
     }
 
     #[test]

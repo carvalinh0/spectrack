@@ -28,7 +28,8 @@ const REFERENCE_HEIGHT: u32 = 22;
 /// The grid sizes embedded for the overlay's scale (user ruling,
 /// 2026-12-14: whole font sizes stay sharp where stretching would not):
 /// about 100%, 125% and 150%. 200% is the 22 px size drawn twice as big.
-pub const TERMINUS_HEIGHTS: [u32; 3] = [22, 28, 32];
+#[cfg(test)]
+const TERMINUS_HEIGHTS: [u32; 3] = [22, 28, 32];
 
 /// The font height and the whole-pixel zoom that draw the overlay at
 /// `percent` of its size; a percent without its own size draws at 100%.
@@ -255,7 +256,8 @@ impl Opacity {
 }
 
 impl Canvas {
-    pub fn pixel(&self, x: u32, y: u32) -> Rgba {
+    #[cfg(test)]
+    fn pixel(&self, x: u32, y: u32) -> Rgba {
         self.pixels[(y * self.width + x) as usize]
     }
 }
@@ -319,7 +321,8 @@ pub fn draw(
         draw_primitive(&mut canvas, fonts, primitive, area);
     }
     canvas.alpha = opacity.text;
-    for (cell, x, y) in cells {
+    // Most of a grid is blank, and a space has no pixels to draw.
+    for (cell, x, y) in cells.filter(|(cell, _, _)| first_char(cell) != ' ') {
         let color = rgba(cell.fg).unwrap_or(WHITE);
         let baseline = y + fonts.regular.ascent();
         draw_char(
