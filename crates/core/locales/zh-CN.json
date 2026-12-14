@@ -165,7 +165,7 @@
   "item.windows.interrupt_time": "处理器中断时间（%）",
   "item.windows.paging_rate": "磁盘换页（每秒）",
   "item.windows.standby_memory": "待机内存（GB）",
-  "item.bridge.value": "来自 HWiNFO 或 AIDA64 的传感器",
+  "item.bridge.value": "HWiNFO 或 AIDA64 传感器",
   "item.battery.battery": "电量（%）",
   "item.program.executable": "可执行文件",
   "item.program.file_version": "文件版本",

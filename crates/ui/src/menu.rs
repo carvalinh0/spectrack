@@ -35,6 +35,10 @@ const FOOTER_Y: u16 = DESCRIPTION_Y + 3;
 const HEIGHT: u16 = FOOTER_Y + 1;
 const LABEL_X: u16 = 2;
 const VALUE_X: u16 = 32;
+/// Columns a row's label may take, leaving a space before its value. Our
+/// own names are tested to fit; a sensor named by HWiNFO or AIDA64 may not,
+/// and is cut here rather than left showing past a shorter value.
+const LABEL_WIDTH: u16 = VALUE_X - LABEL_X - 1;
 const TAB_GAP: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,12 +329,12 @@ impl Menu {
                     Style::new().bg(color(theme.selection)),
                 );
             }
-            put(
-                buffer,
+            buffer.set_stringn(
                 LABEL_X,
                 y,
-                &label(*row, layout, texts),
-                theme.strong,
+                label(*row, layout, texts),
+                LABEL_WIDTH.into(),
+                Style::new().fg(color(theme.strong)),
             );
             let (value, rgb) = match (&self.editing, selected) {
                 (Some(text), true) => (format!("{text}_"), theme.value),
@@ -1621,6 +1625,20 @@ mod tests {
     }
 
     #[test]
+    fn every_metric_name_ends_before_its_value_in_every_language() {
+        // Indented under its block's header, a metric has two columns less.
+        let room = VALUE_X - LABEL_X - 1 - 2;
+        let names = locale_texts(|key| key.starts_with("item."));
+        let long: Vec<String> = names
+            .iter()
+            .filter(|(_, text)| width(text) > room)
+            .map(|(key, text)| format!("{key} {} {text}", width(text)))
+            .collect();
+        assert!(long.is_empty(), "> {room}:\n{}", long.join("\n"));
+        assert!(names.len() > 60, "{}", names.len());
+    }
+
+    #[test]
     fn a_page_offers_only_the_choices_of_its_metric_and_esc_goes_back() {
         let (mut menu, mut settings) = (Menu::default(), Settings::default());
         press(
@@ -1926,5 +1944,32 @@ mod tests {
         let screen = screen_of(&menu, &settings, &readable());
         let shown = row(&screen, menu.selected_y());
         assert!(shown.trim_start().starts_with("CPU (Tctl/Tdie)"), "{shown}");
+    }
+
+    #[test]
+    fn a_long_bridged_label_is_cut_where_its_value_starts() {
+        let (mut menu, mut settings) = (Menu::default(), Settings::default());
+        settings.layout.add_bridged(&[BridgeSensor {
+            key: "hwinfo:e0002000:0:02000005".into(),
+            group: "GPU".into(),
+            label: "GPU Memory Junction Temperature (Hot Spot)".into(),
+            value: 70.0,
+            unit: "°C".into(),
+        }]);
+        settings.add_category("Temps");
+        let count = settings.layout.addable(12).len();
+        let mut inputs = vec![Input::Right];
+        inputs.extend([Input::Down; 76 + 26]);
+        inputs.push(Input::Enter);
+        inputs.extend(vec![Input::Down; count - 1]);
+        press(&mut menu, &mut settings, &inputs);
+        let screen = screen_of(&menu, &settings, &readable());
+        let offered = row(&screen, menu.selected_y());
+        assert_eq!(&offered[VALUE_X.into()..], "GPU", "{offered}");
+        assert_eq!(
+            &offered[LABEL_X.into()..VALUE_X.into()],
+            "GPU Memory Junction Temperatu ",
+            "{offered}"
+        );
     }
 }
