@@ -18,6 +18,7 @@ pub mod history;
 pub mod i18n;
 pub mod kernel;
 pub mod memory;
+pub mod playback;
 pub mod presentmon;
 pub mod reading;
 pub mod settings;

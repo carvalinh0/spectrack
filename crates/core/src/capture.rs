@@ -50,6 +50,9 @@ struct ProcessFrames {
 #[derive(Clone, Copy, Debug)]
 struct Shown {
     time_ms: f64,
+    /// The game frame's time, as the FPS counts it; `None` for a
+    /// generated frame.
+    game_ms: Option<f32>,
     generated: bool,
     display_change_ms: Option<f32>,
     display_latency_ms: Option<f32>,
@@ -76,17 +79,31 @@ impl Capture {
         Some(process.summary(lows))
     }
 
-    /// The newest `count` frame times of a process, oldest first.
-    pub fn latest(&self, process_id: u32, count: usize) -> Vec<f32> {
-        self.processes
-            .get(&process_id)
-            .map_or_else(Vec::new, |process| process.game.latest(count))
+    /// The time of the newest present of any process, on PresentMon's clock.
+    pub fn newest_ms(&self) -> f64 {
+        self.newest_ms
+    }
+
+    /// The newest `count` frame times of a process presented by `until_ms`,
+    /// oldest first, for the frame-time graph.
+    pub fn latest(&self, process_id: u32, count: usize, until_ms: f64) -> Vec<f32> {
+        let Some(process) = self.processes.get(&process_id) else {
+            return Vec::new();
+        };
+        let mut times: Vec<f32> = process
+            .shown
+            .iter()
+            .take_while(|frame| frame.time_ms <= until_ms)
+            .filter_map(|frame| frame.game_ms)
+            .collect();
+        times.drain(..times.len().saturating_sub(count));
+        times
     }
 
     /// The newest `count` generated frames of a process, oldest first, each
     /// as the time since the frame shown before it, for the frame-time
-    /// graph's second line.
-    pub fn latest_generated(&self, process_id: u32, count: usize) -> Vec<f32> {
+    /// graph's second line, up to `until_ms` as `latest`.
+    pub fn latest_generated(&self, process_id: u32, count: usize, until_ms: f64) -> Vec<f32> {
         let Some(process) = self.processes.get(&process_id) else {
             return Vec::new();
         };
@@ -94,6 +111,7 @@ impl Capture {
         let mut times: Vec<f32> = shown
             .iter()
             .zip(shown.iter().skip(1))
+            .take_while(|(_, frame)| frame.time_ms <= until_ms)
             .filter(|(_, frame)| frame.generated)
             .map(|(before, frame)| (frame.time_ms - before.time_ms) as f32)
             .collect();
@@ -106,12 +124,14 @@ impl ProcessFrames {
     fn push(&mut self, mut present: Present) {
         present.generated |= self.untimed_by_reflex(&present);
         self.since_game_ms += present.between_presents_ms;
-        if !present.generated {
-            self.game.push(self.since_game_ms);
+        let game_ms = (!present.generated).then_some(self.since_game_ms);
+        if let Some(game_ms) = game_ms {
+            self.game.push(game_ms);
             self.since_game_ms = 0.0;
         }
         self.shown.push_back(Shown {
             time_ms: present.time_ms,
+            game_ms,
             generated: present.generated,
             display_change_ms: present.between_display_change_ms,
             display_latency_ms: present.display_latency_ms,
@@ -230,7 +250,7 @@ mod tests {
         let fps = |id| capture.summary(id, Lows::Percentile).unwrap().frames.fps;
         assert_eq!((fps(1), fps(2)), (Some(100.0), Some(50.0)));
         assert_eq!(capture.summary(3, Lows::Percentile), None);
-        assert_eq!(capture.latest(2, 2), vec![20.0, 20.0]);
+        assert_eq!(capture.latest(2, 2, f64::INFINITY), vec![20.0, 20.0]);
     }
 
     #[test]
@@ -289,9 +309,34 @@ mod tests {
             frame.generated = i % 2 == 1;
             capture.push(frame);
         }
-        assert_eq!(capture.latest_generated(1, 5), vec![10.0, 7.0, 4.0]);
-        assert_eq!(capture.latest_generated(1, 2), vec![7.0, 4.0]);
-        assert_eq!(capture.latest_generated(2, 2), Vec::<f32>::new());
+        assert_eq!(
+            capture.latest_generated(1, 5, f64::INFINITY),
+            vec![10.0, 7.0, 4.0]
+        );
+        assert_eq!(
+            capture.latest_generated(1, 2, f64::INFINITY),
+            vec![7.0, 4.0]
+        );
+        assert_eq!(
+            capture.latest_generated(2, 2, f64::INFINITY),
+            Vec::<f32>::new()
+        );
+    }
+
+    #[test]
+    fn the_graph_takes_frames_up_to_its_playhead() {
+        let mut capture = Capture::default();
+        for (i, time) in [0.0, 10.0, 13.0, 20.0, 26.0, 30.0].into_iter().enumerate() {
+            let mut frame = present(1, time, 5.0);
+            frame.generated = i % 2 == 1;
+            capture.push(frame);
+        }
+        assert_eq!(capture.newest_ms(), 30.0);
+        // Game frames last until the next game frame: 5, 5 + 5, 5 + 5.
+        assert_eq!(capture.latest(1, 5, 20.0), vec![5.0, 10.0]);
+        assert_eq!(capture.latest(1, 5, 30.0), vec![5.0, 10.0, 10.0]);
+        assert_eq!(capture.latest_generated(1, 5, 20.0), vec![10.0, 7.0]);
+        assert_eq!(capture.latest(1, 5, -1.0), Vec::<f32>::new());
     }
 
     #[test]
