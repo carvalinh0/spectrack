@@ -252,13 +252,7 @@ impl Spectrack {
     /// Only the graph takes the frames that came since the last interval;
     /// the frame time's text waits for the next one.
     fn move_frame_time_graph(&mut self) {
-        let history = self.frames.history();
-        let frame_time = self.snapshot.readings.iter_mut().find(|reading| {
-            reading.component.kind == Kind::Frames && reading.metric == Metric::FrameTime
-        });
-        if let Some(reading) = frame_time {
-            reading.history = history;
-        }
+        set_frame_histories(&mut self.snapshot.readings, &self.frames);
     }
 
     fn texts(&self) -> Texts {
@@ -365,14 +359,30 @@ impl Frames {
         self.process_id
             .map_or_else(Vec::new, |id| self.capture.latest(id, GRAPH_FRAMES))
     }
+
+    fn generated_history(&self) -> Vec<f32> {
+        self.process_id.map_or_else(Vec::new, |id| {
+            self.capture.latest_generated(id, GRAPH_FRAMES)
+        })
+    }
+}
+
+/// The frame-time graph's two series: the game's frames on the frame
+/// time's reading, the generated ones on frame generation's.
+fn set_frame_histories(readings: &mut [Reading], frames: &Frames) {
+    for reading in readings.iter_mut() {
+        match (reading.component.kind, reading.metric) {
+            (Kind::Frames, Metric::FrameTime) => reading.history = frames.history(),
+            (Kind::Frames, Metric::FrameGeneration) => {
+                reading.history = frames.generated_history();
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Every frames metric of the program in focus; `—` for what it lacks.
-fn frame_readings(
-    summary: Option<&ProcessSummary>,
-    history: Vec<f32>,
-    support: Support,
-) -> Vec<Reading> {
+fn frame_readings(summary: Option<&ProcessSummary>, support: Support) -> Vec<Reading> {
     let reading = |metric: Metric, value: Option<Value>| Reading {
         component: Component::first(Kind::Frames),
         metric,
@@ -386,10 +396,7 @@ fn frame_readings(
     vec![
         number(Metric::Fps, |s| s.frames.fps),
         number(Metric::FrameGeneration, |s| s.displayed_fps),
-        Reading {
-            history,
-            ..number(Metric::FrameTime, |s| s.frames.frame_time_ms)
-        },
+        number(Metric::FrameTime, |s| s.frames.frame_time_ms),
         number(Metric::Low1, |s| s.frames.low_1_fps),
         number(Metric::Low01, |s| s.frames.low_01_fps),
         number(Metric::DisplayLatency, |s| s.display_latency_ms),
@@ -426,7 +433,8 @@ fn snapshot(
         reading(kind, metric, text.map(|text| Value::Text(text.to_string())))
     };
     let program = summary.as_ref().map(|s| s.application.as_str());
-    let mut readings = frame_readings(summary.as_ref(), frames.history(), frames.support);
+    let mut readings = frame_readings(summary.as_ref(), frames.support);
+    set_frame_histories(&mut readings, frames);
     let report = system.report();
     let cpu_input = CpuInput {
         counters: report.counters.as_ref(),
