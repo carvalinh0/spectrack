@@ -6,6 +6,7 @@
 pub mod board;
 pub mod capture;
 pub mod cpu;
+pub mod dimm;
 pub mod disk;
 pub mod display;
 pub mod format;

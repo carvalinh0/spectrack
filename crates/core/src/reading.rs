@@ -148,6 +148,8 @@ pub enum Metric {
     IsrDriver,
     /// Each connected probe of the motherboard, in °C, as `Value::List`.
     BoardTemperatures,
+    /// Each DDR5 module's SPD hub, in °C, as `Value::List`.
+    DimmTemperatures,
 }
 
 #[derive(Clone, Debug, PartialEq)]

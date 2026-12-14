@@ -8,6 +8,7 @@ use crate::amd_sensors::AmdSensors;
 use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
 use crate::disks::Disk;
+use crate::smbus::Dimms;
 use crate::super_io::SuperIo;
 use crate::system_memory::memory_sample;
 use crate::tcp_stats::TcpStats;
@@ -40,6 +41,9 @@ pub struct SystemReport {
     pub tcp_before: Vec<TcpConnection>,
     /// The motherboard's Super I/O chip, or why it cannot be read.
     pub board: Result<BoardSample, Support>,
+    /// Each memory module's SPD hub temperature registers, or why none
+    /// can be read.
+    pub dimms: Result<Vec<Option<[u8; 2]>>, Support>,
 }
 
 impl Default for SystemReport {
@@ -53,6 +57,7 @@ impl Default for SystemReport {
             tcp: Ok(Vec::new()),
             tcp_before: Vec::new(),
             board: Err(Support::Unsupported),
+            dimms: Err(Support::Unsupported),
         }
     }
 }
@@ -99,6 +104,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
     let disks = Disk::all();
     let board = SuperIo::open();
+    let dimms = Dimms::open();
     let mut previous: Option<(AmdRegisters, Instant)> = None;
     let (mut tcp, mut tcp_before, mut game) = (TcpStats::default(), Vec::new(), None);
     loop {
@@ -136,6 +142,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
                 .as_ref()
                 .map(SuperIo::read)
                 .map_err(|support| *support),
+            dimms: dimms.as_ref().map(Dimms::read).map_err(|support| *support),
         };
         if reports.send(report).is_err() {
             return;

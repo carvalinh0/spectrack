@@ -538,6 +538,7 @@ fn system_label_key(metric: Metric) -> Option<&'static str> {
         Metric::DpcLatency | Metric::DpcDriver => "overlay.dpc",
         Metric::IsrLatency | Metric::IsrDriver => "overlay.isr",
         Metric::BoardTemperatures => "overlay.temperatures",
+        Metric::DimmTemperatures => "overlay.dimms",
         _ => return None,
     };
     Some(key)
@@ -611,7 +612,7 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
         (Metric::BusThroughput, _) => {
             Slots::Wide(with_unit(format::whole(number(reading)), " MB/s"))
         }
-        (Metric::CcdTemperature | Metric::BoardTemperatures, value) => {
+        (Metric::CcdTemperature | Metric::BoardTemperatures | Metric::DimmTemperatures, value) => {
             Slots::Wide(each(value, "", " °C"))
         }
         (Metric::GameSharedMemory | Metric::GameMemory, _) => {
