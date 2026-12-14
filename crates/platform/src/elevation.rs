@@ -1,6 +1,7 @@
-//! Administrator rights, which the ETW session behind the frames needs.
-//! Spectrack asks for them through UAC when it opens (user ruling,
-//! 2026-12-13), and keeps running without them if the user says no.
+//! Administrator rights, which the ETW session behind the frames and the
+//! PawnIO driver need. Spectrack asks for them through UAC when it opens
+//! (user ruling, 2026-12-13) and does not run without them (user ruling,
+//! 2026-12-14): nearly every metric worth an overlay needs them.
 
 use std::ffi::OsStr;
 use std::io;
@@ -11,13 +12,14 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWMINNOACTIVE,
+};
 
 /// Starts an elevated copy of this program through UAC when this one is
 /// not elevated. `Ok(true)` means it started and this one should end;
 /// `Ok(false)` that this one is already elevated. An error, such as the
-/// user declining (`ERROR_CANCELLED`), leaves this one running without
-/// the rights.
+/// user declining (`ERROR_CANCELLED`), means no copy has the rights.
 pub fn relaunch_elevated() -> io::Result<bool> {
     if elevated() {
         return Ok(false);
@@ -42,6 +44,22 @@ pub fn relaunch_elevated() -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     Ok(true)
+}
+
+/// Tells the user why the program ends, in a window of Windows' own, since
+/// nothing of Spectrack's is on screen yet.
+pub fn alert(text: &str) {
+    let (title, text) = (wide("Spectrack".as_ref()), wide(text.as_ref()));
+    // SAFETY: both strings are null-terminated and outlive the call; a
+    // null owner makes the box stand alone.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR | MB_OK,
+        )
+    };
 }
 
 /// Whether this process runs with administrator rights.

@@ -3,6 +3,9 @@
 //! workspace stays portable.
 
 mod adapters;
+mod amd_sensors;
+mod counters;
+mod cpuid;
 mod elevation;
 mod foreground;
 mod gpu_counters;
@@ -11,11 +14,15 @@ mod layered_window;
 mod locale;
 mod nvml;
 mod overlay;
+mod pawnio;
 mod presentmon;
+mod system_memory;
+mod system_reader;
 
-pub use elevation::relaunch_elevated;
+pub use elevation::{alert, relaunch_elevated};
 pub use foreground::foreground_process_id;
 pub use gpu_reader::{GpuDevice, GpuReader, GpuReport};
 pub use locale::user_language;
 pub use overlay::{App, Event, Frame, Image, Key, run};
 pub use presentmon::{FramesStatus, PresentMon};
+pub use system_reader::{SystemReader, SystemReport};
