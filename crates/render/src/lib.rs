@@ -12,14 +12,23 @@ use ratatui_core::layout::Rect;
 use ratatui_core::style::Color;
 
 /// Room under each glyph for the thin colored line `infos.png` draws under
-/// items, so the line never touches descenders.
-pub const LINE_STRIP: u32 = 2;
+/// items, so the line never touches descenders; at the reference size.
+const LINE_STRIP: u32 = 2;
 
-/// Frame-time bars as in `infos.png`: 2 px wide with a 1 px gap.
+/// Frame-time bars as in `infos.png`: 2 px wide with a 1 px gap, at the
+/// reference size. A line graph is as thick as a bar is wide, so both
+/// styles read alike.
 const BAR_WIDTH: u32 = 2;
 const BAR_GAP: u32 = 1;
-/// A line graph is as thick as a bar is wide, so both styles read alike.
-const GRAPH_LINE: u32 = BAR_WIDTH;
+
+/// The height of the Terminus Bold size measured on `infos.png`; the pixel
+/// sizes above grow in proportion to a larger font.
+const REFERENCE_HEIGHT: u32 = 22;
+
+/// The grid sizes embedded for the overlay's scale (user ruling,
+/// 2026-12-14: whole font sizes stay sharp where stretching would not):
+/// about 100%, 125% and 150%. 200% is the 22 px size drawn twice as big.
+pub const TERMINUS_HEIGHTS: [u32; 3] = [22, 28, 32];
 /// A usage fill at 40%: what is behind the overlay shows through, and the
 /// row's text stays readable over it.
 const FILL_ALPHA: u8 = 102;
@@ -44,11 +53,56 @@ impl Fonts {
     /// Chinese is GNU Unifont 16x16 (SIL OFL 1.1), cut down by
     /// `examples/unifont_subset.rs` to the characters of the locale files.
     pub fn embedded() -> Self {
+        Self::terminus(REFERENCE_HEIGHT)
+    }
+
+    /// The grid font `height` pixels tall, one of `TERMINUS_HEIGHTS`, with
+    /// a small font in the same proportion as 16 is to 22; any other height
+    /// gets the reference size. Only the sizes asked for are read.
+    pub fn terminus(height: u32) -> Self {
+        let (regular, small) = match height {
+            28 => (
+                include_str!("../assets/terminus/ter-u28b.bdf"),
+                include_str!("../assets/terminus/ter-u20b.bdf"),
+            ),
+            32 => (
+                include_str!("../assets/terminus/ter-u32b.bdf"),
+                include_str!("../assets/terminus/ter-u24b.bdf"),
+            ),
+            _ => (
+                include_str!("../assets/terminus/ter-u22b.bdf"),
+                include_str!("../assets/terminus/ter-u16b.bdf"),
+            ),
+        };
         Self {
-            regular: Font::from_bdf(include_str!("../assets/terminus/ter-u22b.bdf")),
-            small: Font::from_bdf(include_str!("../assets/terminus/ter-u16b.bdf")),
+            regular: Font::from_bdf(regular),
+            small: Font::from_bdf(small),
             cjk: Font::from_bdf(include_str!("../assets/unifont/unifont-subset.bdf")),
         }
+    }
+
+    /// `pixels` at the reference size, grown with the grid font and rounded.
+    fn grown(&self, pixels: u32) -> u32 {
+        (pixels * self.regular.height() + REFERENCE_HEIGHT / 2) / REFERENCE_HEIGHT
+    }
+
+    /// The strip under each row for its colored line.
+    pub fn line_strip(&self) -> u32 {
+        self.grown(LINE_STRIP)
+    }
+
+    /// The width of a graph's bar, and the thickness of a line graph.
+    pub fn bar_width(&self) -> u32 {
+        self.grown(BAR_WIDTH)
+    }
+
+    pub fn bar_gap(&self) -> u32 {
+        self.grown(BAR_GAP)
+    }
+
+    /// Unifont is 16 px tall: drawn twice as big once a row fits that.
+    fn cjk_scale(&self) -> u32 {
+        (self.regular.height() / self.cjk.height()).max(1)
     }
 
     /// A character drawn from the Chinese font, two cells wide, as ratatui
@@ -70,7 +124,7 @@ impl Fonts {
     }
 
     pub fn cell_height(&self) -> u32 {
-        self.regular.height() + LINE_STRIP
+        self.regular.height() + self.line_strip()
     }
 }
 
@@ -287,14 +341,15 @@ fn draw_char(
     scale: u32,
     color: Rgba,
 ) -> u32 {
-    let (font, columns) = if fonts.is_wide(ch) {
-        (&fonts.cjk, 2)
+    let (font, columns, glyph_scale) = if fonts.is_wide(ch) {
+        (&fonts.cjk, 2, scale * fonts.cjk_scale())
     } else {
-        (base, 1)
+        (base, 1, scale)
     };
-    let left = x + (columns * base.width()).saturating_sub(font.width()) / 2 * scale;
-    let top = baseline.saturating_sub(font.ascent() * scale);
-    canvas.glyph(font, ch, (left, top), scale, color);
+    let room = columns * base.width() * scale;
+    let left = x + room.saturating_sub(font.width() * glyph_scale) / 2;
+    let top = baseline.saturating_sub(font.ascent() * glyph_scale);
+    canvas.glyph(font, ch, (left, top), glyph_scale, color);
     columns
 }
 
@@ -318,9 +373,9 @@ fn draw_primitive(canvas: &mut Canvas, fonts: &Fonts, primitive: &Primitive, ori
             let color = rgba(*color).unwrap_or(WHITE);
             let pixels = pixels_of(*area, origin, fonts);
             match style {
-                GraphStyle::Bars => draw_graph(canvas, pixels, heights, color),
-                GraphStyle::Line => draw_line_graph(canvas, pixels, heights, color),
-                GraphStyle::Columns => draw_columns(canvas, pixels, heights, color),
+                GraphStyle::Bars => draw_graph(canvas, fonts, pixels, heights, color),
+                GraphStyle::Line => draw_line_graph(canvas, fonts, pixels, heights, color),
+                GraphStyle::Columns => draw_columns(canvas, fonts, pixels, heights, color),
             }
         }
         Primitive::Line {
@@ -328,10 +383,16 @@ fn draw_primitive(canvas: &mut Canvas, fonts: &Fonts, primitive: &Primitive, ori
             segments,
             track,
         } => {
-            draw_line(canvas, pixels_of(*area, origin, fonts), segments, *track);
+            draw_line(
+                canvas,
+                fonts,
+                pixels_of(*area, origin, fonts),
+                segments,
+                *track,
+            );
         }
         Primitive::Fill { area, segments } => {
-            draw_fill(canvas, pixels_of(*area, origin, fonts), segments);
+            draw_fill(canvas, fonts, pixels_of(*area, origin, fonts), segments);
         }
         Primitive::Text {
             area,
@@ -368,49 +429,47 @@ fn draw_text(
 
 fn draw_graph(
     canvas: &mut Canvas,
+    fonts: &Fonts,
     (x, y, width, height): (u32, u32, u32, u32),
     heights: &[f32],
     color: Rgba,
 ) {
-    let step = BAR_WIDTH + BAR_GAP;
+    let (bar, step) = (fonts.bar_width(), fonts.bar_width() + fonts.bar_gap());
     for (index, fraction) in heights.iter().rev().enumerate() {
         let Some(right) = width.checked_sub(index as u32 * step) else {
             break;
         };
-        if right < BAR_WIDTH {
+        if right < bar {
             break;
         }
-        let bar = (fraction.clamp(0.0, 1.0) * height as f32).round() as u32;
-        canvas.fill(
-            x + right - BAR_WIDTH,
-            y + height - bar,
-            BAR_WIDTH,
-            bar,
-            color,
-        );
+        let length = (fraction.clamp(0.0, 1.0) * height as f32).round() as u32;
+        canvas.fill(x + right - bar, y + height - length, bar, length, color);
     }
 }
 
 fn draw_line(
     canvas: &mut Canvas,
+    fonts: &Fonts,
     (x, y, width, height): (u32, u32, u32, u32),
     segments: &[(f32, Color)],
     track: Color,
 ) {
-    let top = y + height - LINE_STRIP;
-    let end = draw_segments(canvas, (x, top, width, LINE_STRIP), segments, OPAQUE);
+    let strip = fonts.line_strip();
+    let top = y + height - strip;
+    let end = draw_segments(canvas, (x, top, width, strip), segments, OPAQUE);
     // The track only after the segments, so a see-through segment shows what
     // is behind the overlay rather than the track.
     let track = rgba(track).unwrap_or(WHITE);
-    canvas.fill(end, top, (x + width).saturating_sub(end), LINE_STRIP, track);
+    canvas.fill(end, top, (x + width).saturating_sub(end), strip, track);
 }
 
 fn draw_fill(
     canvas: &mut Canvas,
+    fonts: &Fonts,
     (x, y, width, height): (u32, u32, u32, u32),
     segments: &[(f32, Color)],
 ) {
-    let rows = height.saturating_sub(LINE_STRIP);
+    let rows = height.saturating_sub(fonts.line_strip());
     draw_segments(canvas, (x, y, width, rows), segments, FILL_ALPHA);
 }
 
@@ -433,16 +492,17 @@ fn draw_segments(
 }
 
 /// One column per value growing up from the bottom, the width split evenly
-/// between them. A `BAR_GAP` after each keeps neighbours apart.
+/// between them. A bar's gap after each keeps neighbours apart.
 fn draw_columns(
     canvas: &mut Canvas,
+    fonts: &Fonts,
     (x, y, width, height): (u32, u32, u32, u32),
     fractions: &[f32],
     color: Rgba,
 ) {
     let count = fractions.len().max(1) as u32;
     let pitch = width / count;
-    let thickness = pitch.saturating_sub(BAR_GAP).max(1);
+    let thickness = pitch.saturating_sub(fonts.bar_gap()).max(1);
     for (index, fraction) in fractions.iter().enumerate() {
         let start = index as u32 * pitch;
         let length = (fraction.clamp(0.0, 1.0) * height as f32).round() as u32;
@@ -451,16 +511,17 @@ fn draw_columns(
 }
 
 /// The values joined at the places of the bars of `draw_graph`, so both
-/// styles keep the same time scale. The line is `GRAPH_LINE` px thick and
+/// styles keep the same time scale. The line is as thick as a bar and
 /// stays inside the area at either end of the range.
 fn draw_line_graph(
     canvas: &mut Canvas,
+    fonts: &Fonts,
     (x, y, width, height): (u32, u32, u32, u32),
     heights: &[f32],
     color: Rgba,
 ) {
-    let step = BAR_WIDTH + BAR_GAP;
-    let room = height.saturating_sub(GRAPH_LINE) as f32;
+    let (line, step) = (fonts.bar_width(), fonts.bar_width() + fonts.bar_gap());
+    let room = height.saturating_sub(line) as f32;
     let points: Vec<(u32, f32)> = heights
         .iter()
         .rev()
@@ -468,7 +529,7 @@ fn draw_line_graph(
         .map_while(|(index, fraction)| {
             let right = width.checked_sub(index as u32 * step)?;
             let top = y as f32 + (1.0 - fraction.clamp(0.0, 1.0)) * room;
-            (right >= BAR_WIDTH).then_some((x + right - 1, top))
+            (right >= line).then_some((x + right - 1, top))
         })
         .collect();
     for pair in points.windows(2) {
@@ -484,11 +545,11 @@ fn draw_line_graph(
             let (here, next) = (at(column), at(column + 1));
             let top = here.min(next).round() as u32;
             let bottom = here.max(next).round() as u32;
-            canvas.fill(column, top, 1, bottom - top + GRAPH_LINE, color);
+            canvas.fill(column, top, 1, bottom - top + line, color);
         }
     }
     if let Some((newest_x, newest_y)) = points.first() {
-        canvas.fill(*newest_x, newest_y.round() as u32, 1, GRAPH_LINE, color);
+        canvas.fill(*newest_x, newest_y.round() as u32, 1, line, color);
     }
 }
 
@@ -544,15 +605,47 @@ mod tests {
             include_str!("../../core/locales/zh-TW.json"),
         );
         let needed: String = locales.chars().filter(|ch| !ch.is_whitespace()).collect();
-        let fonts = Fonts::embedded();
-        for font in [&fonts.regular, &fonts.small] {
-            for ch in needed.chars().chain("0123456789°—[]_".chars()) {
-                let font = if fonts.is_wide(ch) { &fonts.cjk } else { font };
-                assert!(font.contains(ch), "{ch}");
-                assert!(font.glyph(ch).iter().any(|row| *row != 0), "{ch}");
+        for height in TERMINUS_HEIGHTS {
+            let fonts = Fonts::terminus(height);
+            for font in [&fonts.regular, &fonts.small] {
+                for ch in needed.chars().chain("0123456789°—[]_".chars()) {
+                    let font = if fonts.is_wide(ch) { &fonts.cjk } else { font };
+                    assert!(font.contains(ch), "{height} {ch}");
+                    assert!(font.glyph(ch).iter().any(|row| *row != 0), "{ch}");
+                }
+                assert!(font.glyph(' ').iter().all(|row| *row == 0));
             }
-            assert!(font.glyph(' ').iter().all(|row| *row == 0));
         }
+    }
+
+    #[test]
+    fn larger_sizes_grow_the_cells_lines_and_bars_alike() {
+        let sizes = |height| {
+            let fonts = Fonts::terminus(height);
+            let cell = (fonts.cell_width(), fonts.cell_height());
+            let pixels = (fonts.line_strip(), fonts.bar_width(), fonts.bar_gap());
+            (cell, fonts.small.height(), pixels)
+        };
+        assert_eq!(sizes(22), ((11, 24), 16, (2, 2, 1)));
+        assert_eq!(sizes(28), ((14, 31), 20, (3, 3, 1)));
+        assert_eq!(sizes(32), ((16, 35), 24, (3, 3, 1)));
+        // Any other height is the default size.
+        assert_eq!(sizes(40), sizes(22));
+    }
+
+    #[test]
+    fn chinese_doubles_once_the_cells_fit_it() {
+        let fonts = Fonts::terminus(32);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        buffer.set_string(0, 0, "设", ratatui_core::style::Style::new().fg(RED));
+        let canvas = draw(&buffer, &[], &fonts, BG, Opacity::FULL);
+        // Unifont's doubled ascent (28) passes Terminus's (26): it starts at
+        // the cell's top instead.
+        let y = fonts
+            .regular
+            .ascent()
+            .saturating_sub(2 * fonts.cjk.ascent());
+        assert_glyph_at(&canvas, &fonts.cjk, '设', (0, y), 2);
     }
 
     #[test]
