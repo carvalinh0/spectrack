@@ -36,7 +36,7 @@ mod tcp_stats;
 mod theme_files;
 mod tray;
 
-pub use clipboard::clipboard_text;
+pub use clipboard::{clipboard_text, set_clipboard_text};
 pub use config_file::{config_path, keep_unreadable_config, read_config, write_config};
 pub use elevation::{alert, relaunch_elevated};
 pub use font_files::monospaced_fonts;
