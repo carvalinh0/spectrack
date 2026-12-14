@@ -13,6 +13,7 @@ use crate::counters::CounterQuery;
 use crate::cpuid::cpu_id;
 use crate::disks::Disk;
 use crate::smbus::Dimms;
+use crate::smu::Smu;
 use crate::super_io::SuperIo;
 use crate::system_memory::memory_sample;
 use crate::tcp_stats::TcpStats;
@@ -24,6 +25,7 @@ use spectrack_core::disk::DiskSample;
 use spectrack_core::gpu::CounterValue;
 use spectrack_core::memory::MemorySample;
 use spectrack_core::reading::Support;
+use spectrack_core::smu::SmuTable;
 use spectrack_core::tcp::TcpConnection;
 use spectrack_core::windows;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -49,6 +51,8 @@ pub struct SystemReport {
     pub tcp_before: Vec<TcpConnection>,
     /// The motherboard's Super I/O chip, or why it cannot be read.
     pub board: Result<BoardSample, Support>,
+    /// A Ryzen's SMU metrics table, or why it cannot be read.
+    pub smu: Result<SmuTable, Support>,
     /// Each memory module's SPD hub temperature registers, or why none
     /// can be read.
     pub dimms: Result<Vec<Option<[u8; 2]>>, Support>,
@@ -72,6 +76,7 @@ impl Default for SystemReport {
             tcp: Ok(Vec::new()),
             tcp_before: Vec::new(),
             board: Err(Support::Unsupported),
+            smu: Err(Support::Unsupported),
             dimms: Err(Support::Unsupported),
             windows: None,
             bridge: Vec::new(),
@@ -119,6 +124,7 @@ impl SystemReader {
 fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
     let cpu = cpu_id();
     let amd = AmdSensors::open(&cpu);
+    let smu = Smu::open(&cpu);
     let mut query = CounterQuery::open(&[UTILITY, PERFORMANCE, FREQUENCY]);
     let mut windows_counters = CounterQuery::open(&windows::PATHS);
     let disks = Disk::all();
@@ -163,6 +169,7 @@ fn read(wanted: &Receiver<Option<u32>>, reports: &Sender<SystemReport>) {
                 .map(SuperIo::read)
                 .map_err(|support| *support),
             dimms: dimms.as_ref().map(Dimms::read).map_err(|support| *support),
+            smu: smu.as_ref().map(Smu::read).map_err(|support| *support),
             windows: windows_counters.as_mut().and_then(CounterQuery::collect),
             bridge: bridge::read(),
             batteries: batteries.read(),

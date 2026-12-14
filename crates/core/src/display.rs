@@ -62,8 +62,16 @@ pub const COLORS: [(&str, Rgb); 7] = [
 ];
 
 /// CPU metrics newer than `infos.png`, hidden at first, in the menu's order.
-pub(crate) const CPU_EXTRAS: [Metric; 3] =
-    [Metric::CoreClock, Metric::Power, Metric::CcdTemperature];
+pub(crate) const CPU_EXTRAS: [Metric; 8] = [
+    Metric::CoreClock,
+    Metric::Power,
+    Metric::CcdTemperature,
+    Metric::Ppt,
+    Metric::Tdc,
+    Metric::Edc,
+    Metric::FabricClock,
+    Metric::UncoreClock,
+];
 
 /// The same for system memory.
 pub(crate) const MEMORY_EXTRAS: [Metric; 4] = [

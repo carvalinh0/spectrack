@@ -29,6 +29,7 @@ use spectrack_core::memory;
 use spectrack_core::presentmon::Columns;
 use spectrack_core::reading::{Component, Kind, Metric, Reading, Snapshot, Support, Value};
 use spectrack_core::settings::Settings;
+use spectrack_core::smu;
 use spectrack_core::tcp;
 use spectrack_core::theme::Theme;
 use spectrack_core::windows;
@@ -514,6 +515,8 @@ fn system_readings(
     let motherboard = Component::first(Kind::Board);
     let chip = report.board.as_ref().map_err(|support| *support);
     readings.extend(board::readings(motherboard, chip));
+    let smu = report.smu.as_ref().map_err(|support| *support);
+    readings.extend(smu::readings(Component::first(Kind::Cpu), smu));
     names.extend(
         chip.ok()
             .map(|sample| (motherboard, board::chip_name(sample.chip))),

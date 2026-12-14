@@ -21,6 +21,7 @@ pub mod memory;
 pub mod presentmon;
 pub mod reading;
 pub mod settings;
+pub mod smu;
 pub mod tcp;
 pub mod theme;
 pub mod windows;

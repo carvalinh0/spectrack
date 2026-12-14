@@ -526,6 +526,11 @@ fn own_label(component: Component, metric: Metric, texts: &Texts) -> Option<&str
         (Kind::Program, Metric::FileVersion) => Some(texts.get("overlay.version")),
         (Kind::Program, Metric::GraphicsApi) => Some(texts.get("overlay.api")),
         (_, Metric::CcdTemperature) => Some(texts.get("overlay.ccd")),
+        (_, Metric::Ppt) => Some(texts.get("overlay.ppt")),
+        (_, Metric::Tdc) => Some(texts.get("overlay.tdc")),
+        (_, Metric::Edc) => Some(texts.get("overlay.edc")),
+        (_, Metric::FabricClock) => Some(texts.get("overlay.fabric_clock")),
+        (_, Metric::UncoreClock) => Some(texts.get("overlay.uncore_clock")),
         (_, Metric::CommitCharge) => Some(texts.get("overlay.commit")),
         (_, Metric::GameMemory) => Some(texts.get("overlay.game_ram")),
         (_, metric) => gpu_label_key(metric)
@@ -626,10 +631,16 @@ fn slots(reading: &Reading, texts: &Texts) -> Slots {
         (Metric::DroppedFrames | Metric::PcieReplays | Metric::EccErrors, _) => {
             Slots::Wide(format::whole(number(reading)))
         }
-        (Metric::CoreClock | Metric::MemoryClock, _) => {
-            Slots::Wide(with_unit(format::whole(number(reading)), " MHz"))
+        (
+            Metric::CoreClock | Metric::MemoryClock | Metric::FabricClock | Metric::UncoreClock,
+            _,
+        ) => Slots::Wide(with_unit(format::whole(number(reading)), " MHz")),
+        (Metric::Power | Metric::Ppt, _) => {
+            Slots::Wide(with_unit(format::whole(number(reading)), " W"))
         }
-        (Metric::Power, _) => Slots::Wide(with_unit(format::whole(number(reading)), " W")),
+        (Metric::Tdc | Metric::Edc, _) => {
+            Slots::Wide(with_unit(format::whole(number(reading)), " A"))
+        }
         (Metric::Hotspot | Metric::MemoryJunction, _) => {
             Slots::Wide(with_unit(format::whole(number(reading)), " °C"))
         }

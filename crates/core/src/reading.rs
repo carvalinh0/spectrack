@@ -113,6 +113,16 @@ pub enum Metric {
     MemoryJunction,
     /// The GPU core's voltage, in volts (NVAPI, undocumented).
     CoreVoltage,
+    /// A Ryzen's package power tracking, in watts (SMU table).
+    Ppt,
+    /// A Ryzen's thermal design current, in amperes (SMU table).
+    Tdc,
+    /// A Ryzen's electrical design current, in amperes (SMU table).
+    Edc,
+    /// The Infinity Fabric's clock (FCLK), in MHz (SMU table).
+    FabricClock,
+    /// The memory controller's clock (UCLK), in MHz (SMU table).
+    UncoreClock,
     /// Busiest engine of each type, every process summed, in percent.
     Engine3d,
     EngineCompute,
