@@ -4,8 +4,8 @@
 
 use crate::pawnio::{AMD_MODULE, PCI_LOCK, PawnIo, SharedLock};
 use spectrack_core::cpu::{
-    self, AmdRegisters, CpuId, MSR_APERF, MSR_MPERF, MSR_PACKAGE_ENERGY, MSR_POWER_UNIT,
-    TCTL_REGISTER,
+    self, CpuId, CpuRegisters, MSR_APERF, MSR_MPERF, MSR_PACKAGE_ENERGY, MSR_POWER_UNIT,
+    TCTL_REGISTER, Thermal,
 };
 use spectrack_core::reading::Support;
 use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
@@ -32,8 +32,16 @@ impl AmdSensors {
             ccds: cpu::ccd_registers(id),
         })
     }
+}
 
-    pub fn read(&self) -> AmdRegisters {
+/// A source of the CPU's raw registers; the system reader picks one by the
+/// CPU's maker.
+pub trait CpuSensors {
+    fn read(&self) -> CpuRegisters;
+}
+
+impl CpuSensors for AmdSensors {
+    fn read(&self) -> CpuRegisters {
         let smn = |address| self.pawnio.read_smn(address);
         let temperatures = self.lock.as_ref().and_then(|lock| {
             lock.hold(|| {
@@ -45,9 +53,8 @@ impl AmdSensors {
         });
         let (tctl, ccds) = temperatures.unwrap_or_else(|| (None, vec![None; self.ccds.len()]));
         let msr = |register| self.pawnio.read_msr(register);
-        AmdRegisters {
-            tctl,
-            ccds,
+        CpuRegisters {
+            thermal: Thermal::Amd { tctl, ccds },
             energy: msr(MSR_POWER_UNIT).zip(msr(MSR_PACKAGE_ENERGY)),
             clocks: on_each_thread(|| msr(MSR_APERF).zip(msr(MSR_MPERF))),
         }
@@ -57,7 +64,7 @@ impl AmdSensors {
 /// Runs `read` on every hardware thread in turn, in the order of processor
 /// group and number, as Windows' counters list them: an MSR belongs to the
 /// thread that reads it. The thread's affinity is restored after.
-fn on_each_thread<T>(mut read: impl FnMut() -> Option<T>) -> Vec<Option<T>> {
+pub(crate) fn on_each_thread<T>(mut read: impl FnMut() -> Option<T>) -> Vec<Option<T>> {
     // SAFETY: a pseudo handle to this thread; it needs no closing.
     let thread = unsafe { GetCurrentThread() };
     let mut original = GROUP_AFFINITY::default();

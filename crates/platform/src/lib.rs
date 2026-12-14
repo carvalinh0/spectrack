@@ -13,6 +13,7 @@ mod elevation;
 mod foreground;
 mod gpu_counters;
 mod gpu_reader;
+mod intel_sensors;
 mod kernel_trace;
 mod layered_window;
 mod locale;
